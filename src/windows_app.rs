@@ -1,10 +1,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dxgi_capture_rs::{CaptureError, DXGIManager};
 use minifb::{Key, ScaleMode, Window, WindowOptions};
@@ -12,28 +12,109 @@ use onedesk::protocol::{self, Frame};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
 const USAGE: &str = "Uso: onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
+const DEFAULT_PORT: u16 = 47777;
+const ADDRESS_ERROR: &str =
+    "Use um IPv4 privado da LAN (ou 127.0.0.1 para teste) e uma porta válida.";
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty() || (args.len() == 1 && args[0] == "--help") {
+    if args.is_empty() {
+        return menu();
+    }
+    if args.len() == 1 && args[0] == "--help" {
         println!("{USAGE}");
         return Ok(());
     }
     let [mode, endpoint, certificate] = args.as_slice() else {
         return Err(USAGE.into());
     };
-    let addr: SocketAddr = endpoint.to_str().ok_or(USAGE)?.parse()?;
-    if addr.port() == 0 || !local_address(addr.ip()) {
-        return Err(
-            "Use um IPv4 privado da LAN (ou 127.0.0.1 para teste) e uma porta explícita".into(),
-        );
-    }
+    let addr = checked_address(endpoint.to_str().ok_or(USAGE)?.parse()?)?;
     let certificate = Path::new(certificate);
     match mode.to_str() {
         Some("host") => host(addr, certificate),
         Some("view") => view(addr, certificate),
         _ => Err(USAGE.into()),
     }
+}
+
+fn menu() -> Result<()> {
+    println!(
+        "OneDesk {} | Compartilhamento de tela na LAN",
+        env!("CARGO_PKG_VERSION")
+    );
+    loop {
+        println!("\n1. Compartilhar minha tela\n2. Visualizar outro PC\n0. Sair");
+        let Some(choice) = prompt("Escolha uma opção: ")? else {
+            return Ok(());
+        };
+        let sharing = match choice.as_str() {
+            "0" => return Ok(()),
+            "1" => true,
+            "2" => false,
+            _ => {
+                eprintln!("Digite 1, 2 ou 0.");
+                continue;
+            }
+        };
+        if let Err(error) = menu_session(sharing) {
+            eprintln!("OneDesk: {error}");
+        }
+    }
+}
+
+fn menu_session(sharing: bool) -> Result<()> {
+    let message = if sharing {
+        "IPv4 deste PC (consulte 'ipconfig'; Enter cancela): "
+    } else {
+        "IPv4 do PC que compartilha (Enter cancela): "
+    };
+    let Some(endpoint) = prompt(message)?.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let addr = match endpoint.parse::<Ipv4Addr>() {
+        Ok(ip) => SocketAddr::from((ip, DEFAULT_PORT)),
+        Err(_) => endpoint.parse().map_err(|_| ADDRESS_ERROR)?,
+    };
+    let addr = checked_address(addr)?;
+    let mut default = std::env::current_exe()?.with_file_name("onedesk.der");
+    if sharing && default.try_exists()? {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        default.set_file_name(format!("onedesk-{timestamp}.der"));
+    }
+    let Some(path) = prompt(&format!(
+        "Caminho do certificado [Enter: {}]: ",
+        default.display()
+    ))?
+    else {
+        return Ok(());
+    };
+    let certificate = if path.is_empty() {
+        default
+    } else {
+        PathBuf::from(path.trim_matches('"'))
+    };
+    if sharing {
+        host(addr, &certificate)
+    } else {
+        view(addr, &certificate)
+    }
+}
+
+fn prompt(message: &str) -> io::Result<Option<String>> {
+    print!("{message}");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(answer.trim().to_owned()))
+}
+
+fn checked_address(addr: SocketAddr) -> Result<SocketAddr> {
+    if addr.port() == 0 || !local_address(addr.ip()) {
+        return Err(ADDRESS_ERROR.into());
+    }
+    Ok(addr)
 }
 
 fn local_address(ip: IpAddr) -> bool {

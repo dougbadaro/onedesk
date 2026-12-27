@@ -14,18 +14,18 @@ Com Rust 1.89 ou mais recente e uma toolchain Windows funcional, execute `cargo 
 
 ## Compartilhar a tela
 
-1. No PC transmissor, substitua `192.168.1.10` pelo IPv4 dele na rede local e execute:
+1. No PC transmissor, dê dois cliques em `OneDesk.exe` e escolha **1. Compartilhar minha tela**. Informe o IPv4 desse PC na rede local e pressione Enter para usar o caminho sugerido do certificado.
+2. Copie o arquivo de certificado indicado no terminal para o outro PC por um meio confiável. Passe o código exibido pelo transmissor apenas para a pessoa autorizada a visualizar a tela. O código e o certificado são novos a cada execução do transmissor.
+3. No segundo PC, dê dois cliques em `OneDesk.exe` e escolha **2. Visualizar outro PC**. Informe o IPv4 do transmissor, o caminho do certificado copiado e o código da sessão. Se o Windows pedir acesso ao firewall, permita o aplicativo na rede privada em uso.
 
-   ```powershell
-   .\onedesk.exe host 192.168.1.10:47777 .\onedesk.der
-   ```
+Para executar pelo PowerShell, substitua `192.168.1.10` pelo IPv4 do transmissor e use um novo nome de certificado a cada sessão:
 
-2. Copie `onedesk.der` para o outro PC por um meio confiável. Passe o código exibido pelo transmissor apenas para a pessoa autorizada a visualizar a tela. O código e o certificado são novos a cada execução do transmissor. Use um novo nome de arquivo para iniciar outra sessão na mesma pasta.
-3. No segundo PC, execute o comando abaixo e digite o código quando solicitado. Se o Windows pedir acesso ao firewall, permita o aplicativo na rede privada em uso.
-
-   ```powershell
-   .\onedesk.exe view 192.168.1.10:47777 .\onedesk.der
-   ```
+```powershell
+# No transmissor
+.\OneDesk.exe host 192.168.1.10:47777 .\onedesk.der
+# No visualizador, após copiar o certificado
+.\OneDesk.exe view 192.168.1.10:47777 .\onedesk.der
+```
 
 Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único PC. Nesse caso, mantenha o visualizador fora da área de teste para evitar o efeito de espelho.
 
