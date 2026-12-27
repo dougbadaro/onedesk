@@ -1,0 +1,32 @@
+# OneDesk
+
+Protótipo de compartilhamento de tela entre dois PCs Windows em uma rede local. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
+
+## Compilar
+
+Com Rust 1.89 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.
+
+## Compartilhar a tela
+
+1. No PC transmissor, substitua `192.168.1.10` pelo IPv4 dele na rede local e execute:
+
+   ```powershell
+   .\onedesk.exe host 192.168.1.10:47777 .\onedesk.der
+   ```
+
+2. Copie `onedesk.der` para o outro PC por um meio confiável. Passe o código exibido pelo transmissor apenas para a pessoa autorizada a visualizar a tela. O código e o certificado são novos a cada execução do transmissor. Use um novo nome de arquivo para iniciar outra sessão na mesma pasta.
+3. No segundo PC, execute o comando abaixo e digite o código quando solicitado. Se o Windows pedir acesso ao firewall, permita o aplicativo na rede privada em uso.
+
+   ```powershell
+   .\onedesk.exe view 192.168.1.10:47777 .\onedesk.der
+   ```
+
+Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único PC. Nesse caso, mantenha o visualizador fora da área de teste para evitar o efeito de espelho.
+
+## Medir a latência
+
+O transmissor imprime p50 e p95 em janelas de cerca de dois segundos de atividade. A amostra começa quando o DXGI entrega o quadro e termina quando o transmissor recebe a confirmação do visualizador, emitida depois de submeter o quadro à janela. Ela inclui compressão, envio, descompressão, submissão e o retorno da confirmação. A leitura não inclui a espera pela captura nem o tempo de atualização física do monitor. Com a tela parada, a captura pode deixar de produzir quadros e não haverá novas amostras.
+
+Para medir tela a tela, alterne uma área da tela do transmissor entre duas cores e filme os dois monitores no mesmo enquadramento. A diferença entre os instantes em que a cor muda dá a estimativa visual. Registre resolução, taxa de atualização, tipo de rede e p50/p95. A meta de 20 ms ainda precisa ser validada.
+
+Este primeiro fluxo usa captura DXGI, compressão LZ4 e TLS sobre TCP, com um quadro em trânsito por vez. A largura de banda necessária varia com o conteúdo da tela. Rode `cargo test --locked` para verificar o pareamento, a transmissão e a confirmação com dois endpoints TLS em loopback. Em uma sessão Windows desbloqueada, `cargo test --locked --test live_capture -- --ignored --nocapture` verifica se o transmissor consegue capturar e enviar um quadro real localmente.
