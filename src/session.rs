@@ -48,17 +48,16 @@ impl Identity {
         code: &[u8; CODE_LEN],
     ) -> Result<StreamOwned<ServerConnection, TcpStream>> {
         configure(&socket)?;
-        let connection = ServerConnection::new(self.config.clone())?;
-        let mut stream = StreamOwned::new(connection, socket);
-        let mut received = [0; CODE_LEN];
-        stream.read_exact(&mut received)?;
-        let accepted =
-            stream.conn.alpn_protocol() == Some(PROTOCOL) && bool::from(received.ct_eq(code));
-        stream.write_all(&[u8::from(accepted)])?;
-        stream.flush()?;
-        if !accepted {
+        let mut socket = socket;
+        let mut connection = ServerConnection::new(self.config.clone())?;
+        while connection.is_handshaking() {
+            connection.complete_io(&mut socket)?;
+        }
+        if connection.alpn_protocol() != Some(PROTOCOL) {
             return Err(denied().into());
         }
+        let mut stream = StreamOwned::new(connection, socket);
+        authorize_code(&mut stream, code)?;
         Ok(stream)
     }
 }
@@ -85,14 +84,34 @@ pub fn connect(
         return Err(denied().into());
     }
     let mut stream = StreamOwned::new(connection, socket);
+    send_code(&mut stream, code)?;
+    Ok(stream)
+}
+
+pub(crate) fn authorize_code(
+    stream: &mut (impl Read + Write),
+    code: &[u8; CODE_LEN],
+) -> io::Result<()> {
+    let mut supplied = [0; CODE_LEN];
+    stream.read_exact(&mut supplied)?;
+    let accepted = bool::from(supplied.ct_eq(code));
+    stream.write_all(&[u8::from(accepted)])?;
+    stream.flush()?;
+    if !accepted {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+pub(crate) fn send_code(stream: &mut (impl Read + Write), code: &[u8; CODE_LEN]) -> io::Result<()> {
     stream.write_all(code)?;
     stream.flush()?;
     let mut accepted = [0];
     stream.read_exact(&mut accepted)?;
     if accepted != [1] {
-        return Err(denied().into());
+        return Err(denied());
     }
-    Ok(stream)
+    Ok(())
 }
 
 #[expect(

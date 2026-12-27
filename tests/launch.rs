@@ -22,6 +22,8 @@ fn launching_without_arguments_shows_an_interactive_menu() {
     let menu = String::from_utf8(output.stdout).unwrap();
     assert!(menu.contains("1. Compartilhar minha tela"), "{menu}");
     assert!(menu.contains("2. Visualizar outro PC"), "{menu}");
+    assert!(menu.contains("3. Compartilhar pela internet"), "{menu}");
+    assert!(menu.contains("4. Visualizar pela internet"), "{menu}");
     assert_eq!(menu.matches("Escolha uma opção:").count(), 2, "{menu}");
     let message = String::from_utf8(output.stderr).unwrap();
     assert!(message.contains("IPv4"), "{message}");

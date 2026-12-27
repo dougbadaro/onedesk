@@ -1,6 +1,6 @@
 # OneDesk
 
-Protótipo de compartilhamento de tela entre dois PCs Windows em uma rede local. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
+Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
 
 ## Baixar para Windows x64
 
@@ -10,9 +10,17 @@ Cada tag de versão no formato `vX.Y.Z` gera uma release com o executável atual
 
 ## Compilar
 
-Com Rust 1.89 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.
+Com Rust 1.91 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.
 
-## Compartilhar a tela
+## Compartilhar pela internet
+
+1. Nos dois PCs, abra o OneDesk **v0.2.0 ou mais recente**. No PC que vai transmitir, escolha **3. Compartilhar pela internet**.
+2. Quando aparecer o convite, copie a linha inteira que começa com `onedesk1|`. Envie o convite em particular para quem vai visualizar a tela e mantenha o transmissor aberto.
+3. No outro PC, escolha **4. Visualizar pela internet** e cole o convite.
+
+A sessão é criptografada de ponta a ponta. O Iroh pode usar conexão direta ou os [relays públicos de teste](https://docs.iroh.computer/add-a-relay). Esses relays estão sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG com imagem de até 960 × 540 para reduzir a banda. Pelo terminal, as opções equivalentes são `OneDesk.exe host-online` e `OneDesk.exe view-online`.
+
+## Compartilhar na rede local
 
 1. No PC transmissor, dê dois cliques em `OneDesk.exe` e escolha **1. Compartilhar minha tela**. Informe o IPv4 desse PC na rede local e pressione Enter para usar o caminho sugerido do certificado.
 2. Copie o arquivo de certificado indicado no terminal para o outro PC por um meio confiável. Passe o código exibido pelo transmissor apenas para a pessoa autorizada a visualizar a tela. O código e o certificado são novos a cada execução do transmissor.
@@ -35,4 +43,4 @@ O transmissor imprime p50 e p95 em janelas de cerca de dois segundos de atividad
 
 Para medir tela a tela, alterne uma área da tela do transmissor entre duas cores e filme os dois monitores no mesmo enquadramento. A diferença entre os instantes em que a cor muda dá a estimativa visual. Registre resolução, taxa de atualização, tipo de rede e p50/p95. A meta de 20 ms ainda precisa ser validada.
 
-Este primeiro fluxo usa captura DXGI, compressão LZ4 e TLS sobre TCP, com um quadro em trânsito por vez. A largura de banda necessária varia com o conteúdo da tela. Rode `cargo test --locked` para verificar o pareamento, a transmissão e a confirmação com dois endpoints TLS em loopback. Em uma sessão Windows desbloqueada, `cargo test --locked --test live_capture -- --ignored --nocapture` verifica se o transmissor consegue capturar e enviar um quadro real localmente.
+Os dois modos mantêm um quadro em trânsito por vez. Na LAN, a conexão usa compressão LZ4 e TLS sobre TCP. Rode `cargo test --locked` para verificar os codecs, o pareamento e a transmissão em loopback. Em uma sessão Windows desbloqueada, `cargo test --locked --test live_capture -- --ignored --nocapture` verifica a captura e o envio de um quadro real localmente. `cargo test --locked --test internet -- --ignored --nocapture` testa o relay público com uma imagem sintética e as rotas diretas desativadas.

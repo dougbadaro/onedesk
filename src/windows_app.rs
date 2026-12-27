@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
@@ -8,10 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dxgi_capture_rs::{CaptureError, DXGIManager};
 use minifb::{Key, ScaleMode, Window, WindowOptions};
+use onedesk::internet::Internet;
 use onedesk::protocol::{self, Frame};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
-const USAGE: &str = "Uso: onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
+const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
 const DEFAULT_PORT: u16 = 47777;
 const ADDRESS_ERROR: &str =
     "Use um IPv4 privado da LAN (ou 127.0.0.1 para teste) e uma porta válida.";
@@ -21,9 +22,16 @@ pub fn run() -> Result<()> {
     if args.is_empty() {
         return menu();
     }
-    if args.len() == 1 && args[0] == "--help" {
-        println!("{USAGE}");
-        return Ok(());
+    if let [mode] = args.as_slice() {
+        return match mode.to_str() {
+            Some("--help") => {
+                println!("{USAGE}");
+                Ok(())
+            }
+            Some("host-online") => host_online(),
+            Some("view-online") => view_online(),
+            _ => Err(USAGE.into()),
+        };
     }
     let [mode, endpoint, certificate] = args.as_slice() else {
         return Err(USAGE.into());
@@ -39,24 +47,28 @@ pub fn run() -> Result<()> {
 
 fn menu() -> Result<()> {
     println!(
-        "OneDesk {} | Compartilhamento de tela na LAN",
+        "OneDesk {} | Compartilhamento de tela",
         env!("CARGO_PKG_VERSION")
     );
     loop {
-        println!("\n1. Compartilhar minha tela\n2. Visualizar outro PC\n0. Sair");
+        println!(
+            "\n1. Compartilhar minha tela (rede local)\n2. Visualizar outro PC (rede local)\n3. Compartilhar pela internet\n4. Visualizar pela internet\n0. Sair"
+        );
         let Some(choice) = prompt("Escolha uma opção: ")? else {
             return Ok(());
         };
-        let sharing = match choice.as_str() {
+        let result = match choice.as_str() {
             "0" => return Ok(()),
-            "1" => true,
-            "2" => false,
+            "1" => menu_session(true),
+            "2" => menu_session(false),
+            "3" => host_online(),
+            "4" => view_online(),
             _ => {
-                eprintln!("Digite 1, 2 ou 0.");
+                eprintln!("Digite 1, 2, 3, 4 ou 0.");
                 continue;
             }
         };
-        if let Err(error) = menu_session(sharing) {
+        if let Err(error) = result {
             eprintln!("OneDesk: {error}");
         }
     }
@@ -121,6 +133,35 @@ fn local_address(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_private() || v4.is_loopback())
 }
 
+fn host_online() -> Result<()> {
+    println!("Preparando conexão pela internet...");
+    let connection = Internet::bind(false)?;
+    let mut code = [0; CODE_LEN];
+    getrandom::fill(&mut code).map_err(|err| io::Error::other(err.to_string()))?;
+    let invitation = connection.invite(&code)?;
+    println!(
+        "Envie a linha abaixo apenas para a pessoa que vai visualizar sua tela:\n{invitation}"
+    );
+    println!("Aguardando o visualizador. Ctrl+C encerra o compartilhamento.");
+    let stream = connection.accept(&code)?;
+    println!("Visualizador autorizado.");
+    share(stream, true)
+}
+
+fn view_online() -> Result<()> {
+    let Some(text) = prompt("Cole a linha completa do convite (Enter cancela): ")?
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(());
+    };
+    let invitation = text.parse()?;
+    println!("Conectando ao transmissor...");
+    let connection = Internet::bind(false)?;
+    let stream = connection.connect(&invitation)?;
+    let close = stream.closer();
+    display(stream, close)
+}
+
 fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
     let listener = TcpListener::bind(addr)?;
     let identity = Identity::generate()?;
@@ -139,7 +180,7 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
     );
     println!("Código desta sessão: {code_text}\nCtrl+C encerra o compartilhamento.");
 
-    let mut stream = loop {
+    let stream = loop {
         let (socket, peer) = listener.accept()?;
         match identity.authorize(socket, &code) {
             Ok(stream) => {
@@ -150,7 +191,10 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         }
     };
     drop(listener);
+    share(stream, false)
+}
 
+fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
     let mut capture = DXGIManager::new(16).map_err(capture_error)?;
     let mut sequence = 1u32;
     let mut last_send = Instant::now();
@@ -159,10 +203,18 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         match capture.capture_frame_components() {
             Ok((bgra, (width, height))) => {
                 let captured = Instant::now();
-                if let Err(error) =
+                let sent = if internet {
+                    protocol::write_internet_frame(
+                        &mut stream,
+                        sequence,
+                        width as u32,
+                        height as u32,
+                        &bgra,
+                    )
+                } else {
                     protocol::write_frame(&mut stream, sequence, width as u32, height as u32, &bgra)
-                        .and_then(|()| protocol::read_ack(&mut stream, sequence))
-                {
+                };
+                if let Err(error) = sent.and_then(|()| protocol::read_ack(&mut stream, sequence)) {
                     break Err(error);
                 }
                 samples.push(captured.elapsed());
@@ -207,8 +259,13 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
     let code = parse_code(input.trim())?;
     let socket = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     let shutdown = socket.try_clone()?;
-    let mut stream = session::connect(socket, cert, &code)?;
+    let stream = session::connect(socket, cert, &code)?;
+    display(stream, move || {
+        let _ = shutdown.shutdown(Shutdown::Both);
+    })
+}
 
+fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce()) -> Result<()> {
     // The Windows backend retains the last buffer pointer for later WM_PAINT events.
     let mut displayed = None;
     let mut window = Window::new(
@@ -269,7 +326,7 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
     drop(displayed);
     drop(frames);
     drop(ack_sender);
-    let _ = shutdown.shutdown(Shutdown::Both);
+    close();
     let network = receiver
         .join()
         .map_err(|_| io::Error::other("Falha na thread de recepção"))?;

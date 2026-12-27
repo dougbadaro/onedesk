@@ -4,6 +4,11 @@ use lz4_flex::block;
 
 const HEADER_LEN: usize = 16;
 const MAX_PIXELS: usize = 4096 * 2160;
+const JPEG_FLAG: u32 = 1 << 31;
+const INTERNET_WIDTH: u32 = 960;
+const INTERNET_HEIGHT: u32 = 540;
+const MAX_JPEG_BYTES: usize = 512 * 1024;
+const MAX_INTERNET_SOURCE_EDGE: u32 = 8192;
 
 #[derive(Debug)]
 pub struct Frame {
@@ -23,11 +28,76 @@ pub fn write_frame(
     if sequence == 0 || frame_bytes(width, height)? != bgra.len() {
         return Err(invalid("Sequência ou dimensões do quadro inválidas"));
     }
-    let compressed = block::compress(bgra);
-    for field in [sequence, width, height, compressed.len() as u32] {
-        writer.write_all(&field.to_be_bytes())?;
+    write_payload(writer, sequence, width, height, 0, &block::compress(bgra))
+}
+
+pub fn write_internet_frame(
+    writer: &mut impl Write,
+    sequence: u32,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> io::Result<()> {
+    if sequence == 0
+        || width > MAX_INTERNET_SOURCE_EDGE
+        || height > MAX_INTERNET_SOURCE_EDGE
+        || frame_bytes(width, height)? != bgra.len()
+    {
+        return Err(invalid("Sequência ou dimensões do quadro inválidas"));
     }
-    writer.write_all(&compressed)?;
+    let (width, height) = (width as usize, height as usize);
+    let fitted_width = width.min(INTERNET_WIDTH as usize);
+    let fitted_height = height.min(INTERNET_HEIGHT as usize);
+    let (out_w, out_h) = if fitted_width * height < fitted_height * width {
+        (fitted_width, (height * fitted_width / width).max(1))
+    } else {
+        ((width * fitted_height / height).max(1), fitted_height)
+    };
+    let mut rgb = Vec::with_capacity(out_w * out_h * 3);
+    for y in 0..out_h {
+        let row = y * height / out_h * width;
+        for x in 0..out_w {
+            let offset = (row + x * width / out_w) * 4;
+            rgb.extend_from_slice(&[bgra[offset + 2], bgra[offset + 1], bgra[offset]]);
+        }
+    }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 65)
+        .encode(
+            &rgb,
+            out_w as u16,
+            out_h as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .map_err(io::Error::other)?;
+    if jpeg.len() > MAX_JPEG_BYTES {
+        return Err(invalid("Quadro JPEG excede o limite de tamanho"));
+    }
+    write_payload(
+        writer,
+        sequence,
+        out_w as u32,
+        out_h as u32,
+        JPEG_FLAG,
+        &jpeg,
+    )
+}
+
+fn write_payload(
+    writer: &mut impl Write,
+    sequence: u32,
+    width: u32,
+    height: u32,
+    flags: u32,
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut header = [0; HEADER_LEN];
+    let fields = [sequence, width, height, flags | payload.len() as u32];
+    for (slot, field) in header.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+        *slot = field.to_be_bytes();
+    }
+    writer.write_all(&header)?;
+    writer.write_all(payload)?;
     writer.flush()
 }
 
@@ -43,32 +113,79 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
         return Ok(None);
     }
 
-    let [sequence, width, height, length] = [0, 4, 8, 12]
+    let [sequence, width, height, encoded_length] = [0, 4, 8, 12]
         .map(|offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap()));
     let bytes = frame_bytes(width, height)?;
-    let length = length as usize;
-    if sequence == 0 || length == 0 || length > block::get_maximum_output_size(bytes) {
+    let jpeg = encoded_length & JPEG_FLAG != 0;
+    let length = (encoded_length & !JPEG_FLAG) as usize;
+    let size_limit = if jpeg {
+        MAX_JPEG_BYTES
+    } else {
+        block::get_maximum_output_size(bytes)
+    };
+    if sequence == 0
+        || length == 0
+        || length > size_limit
+        || (jpeg && (width > INTERNET_WIDTH || height > INTERNET_HEIGHT))
+    {
         return Err(invalid("Cabeçalho de quadro inválido"));
     }
 
     let mut compressed = vec![0; length];
     reader.read_exact(&mut compressed)?;
-    let mut bgra = vec![0; bytes];
-    if block::decompress_into(&compressed, &mut bgra).ok() != Some(bytes) {
-        return Err(invalid("Quadro LZ4 inválido"));
-    }
-    let pixels = bgra
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| u32::from_le_bytes(*pixel) & 0x00ff_ffff)
-        .collect();
+    let pixels = if jpeg {
+        decode_jpeg(&compressed, width, height)?
+    } else {
+        decode_lz4(&compressed, bytes)?
+    };
     Ok(Some(Frame {
         sequence,
         width: width as usize,
         height: height as usize,
         pixels,
     }))
+}
+
+fn decode_lz4(compressed: &[u8], bytes: usize) -> io::Result<Vec<u32>> {
+    let mut bgra = vec![0; bytes];
+    if block::decompress_into(compressed, &mut bgra).ok() != Some(bytes) {
+        return Err(invalid("Quadro LZ4 inválido"));
+    }
+    Ok(bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| u32::from_le_bytes(*pixel) & 0x00ff_ffff)
+        .collect())
+}
+
+fn decode_jpeg(compressed: &[u8], width: u32, height: u32) -> io::Result<Vec<u32>> {
+    let expected = width as usize * height as usize * 3;
+    let mut decoder = jpeg_decoder::Decoder::new(compressed);
+    decoder.set_max_decoding_buffer_size(expected);
+    decoder
+        .read_info()
+        .map_err(|_| invalid("Cabeçalho JPEG inválido"))?;
+    let valid = decoder.info().is_some_and(|info| {
+        u32::from(info.width) == width
+            && u32::from(info.height) == height
+            && info.pixel_format == jpeg_decoder::PixelFormat::RGB24
+    });
+    if !valid {
+        return Err(invalid("Dimensões ou cores do quadro JPEG inválidas"));
+    }
+    let rgb = decoder
+        .decode()
+        .map_err(|_| invalid("Quadro JPEG inválido"))?;
+    if rgb.len() != expected {
+        return Err(invalid("Tamanho JPEG inválido"));
+    }
+    Ok(rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[r, g, b]| u32::from_be_bytes([0, *r, *g, *b]))
+        .collect())
 }
 
 pub fn write_ack(writer: &mut impl Write, sequence: u32) -> io::Result<()> {
