@@ -2,6 +2,12 @@
 
 Protótipo de compartilhamento de tela entre dois PCs Windows em uma rede local. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
 
+## Baixar para Windows x64
+
+[Baixe o OneDesk.exe no GitHub](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe). Execute o mesmo arquivo nos dois PCs.
+
+Cada tag de versão no formato `vX.Y.Z` gera uma release com o executável atualizado.
+
 ## Compilar
 
 Com Rust 1.89 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.

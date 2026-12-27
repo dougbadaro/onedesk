@@ -1,0 +1,44 @@
+name: Executável Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verificar código e testes
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked
+          exit $LASTEXITCODE
+
+      - name: Compilar o executável
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/release/onedesk.exe -Destination OneDesk.exe
+          ./OneDesk.exe --help
+          exit $LASTEXITCODE
+
+      - name: Publicar no GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONEDESK_TAG: ${{ github.ref_name }}
+        run: gh release create "$env:ONEDESK_TAG" OneDesk.exe --verify-tag --generate-notes --latest
