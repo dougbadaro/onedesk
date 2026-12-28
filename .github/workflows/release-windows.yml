@@ -1,4 +1,4 @@
-name: Executável Windows
+name: Distribuição do OneDesk
 
 on:
   push:
@@ -6,9 +6,64 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Compilar visualizador Android
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          rustup target add aarch64-linux-android
+          toolchain="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+          export AR_aarch64_linux_android="$toolchain/llvm-ar"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --locked --release --target aarch64-linux-android -p onedesk-android
+          install -Dm755 target/aarch64-linux-android/release/libonedesk_android.so \
+            android/app/src/main/jniLibs/arm64-v8a/libonedesk_android.so
+          version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
+          gradle -p android --no-daemon "-PonedeskVersion=$version" :app:assembleRelease
+      - name: Assinar e verificar o APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ONEDESK_ANDROID_KEYSTORE_B64: ${{ secrets.ONEDESK_ANDROID_KEYSTORE_B64 }}
+          ONEDESK_ANDROID_STORE_PASSWORD: ${{ secrets.ONEDESK_ANDROID_STORE_PASSWORD }}
+        run: |
+          test -n "$ONEDESK_ANDROID_KEYSTORE_B64"
+          test -n "$ONEDESK_ANDROID_STORE_PASSWORD"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/onedesk-signing.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ONEDESK_ANDROID_KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$key"
+          export ONEDESK_ANDROID_STORE_PASSWORD="${ONEDESK_ANDROID_STORE_PASSWORD//$'\r'/}"
+          export ONEDESK_ANDROID_STORE_PASSWORD="${ONEDESK_ANDROID_STORE_PASSWORD//$'\n'/}"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias onedesk \
+            --ks-pass env:ONEDESK_ANDROID_STORE_PASSWORD \
+            --out OneDesk-Android.apk android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/apksigner" verify --verbose --print-certs OneDesk-Android.apk
+          "$tools/zipalign" -c -P 16 4 OneDesk-Android.apk
+          "$tools/aapt2" dump badging OneDesk-Android.apk | grep '^package:'
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: android-release
+          path: OneDesk-Android.apk
+          if-no-files-found: error
+
   windows-x64:
     runs-on: windows-2025
     defaults:
@@ -36,10 +91,9 @@ jobs:
           ./OneDesk.exe --help
           exit $LASTEXITCODE
 
-      - name: Publicar no GitHub Releases
+      - name: Empacotar atualização do Windows
         if: startsWith(github.ref, 'refs/tags/v')
         env:
-          GH_TOKEN: ${{ github.token }}
           ONEDESK_TAG: ${{ github.ref_name }}
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'onedesk-velopack'
@@ -47,7 +101,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = $env:ONEDESK_TAG.TrimStart('v')
           ./scripts/package-windows.ps1 -Version $version -Vpk (Join-Path $tools 'vpk.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dist = "target/velopack/$version/release"
-          gh release create "$env:ONEDESK_TAG" OneDesk.exe "$dist/OneDesk-Setup.exe" `
-            "$dist/OneDesk.DougBadaro-$version-full.nupkg" "$dist/releases.win.json" --verify-tag --generate-notes --latest
-          exit $LASTEXITCODE
+          New-Item -ItemType Directory -Path release | Out-Null
+          Copy-Item -LiteralPath OneDesk.exe,"$dist/OneDesk-Setup.exe",
+            "$dist/OneDesk.DougBadaro-$version-full.nupkg","$dist/releases.win.json" -Destination release
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows-release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-x64, android-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-release'
+          path: release
+          merge-multiple: true
+      - name: Publicar no GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ONEDESK_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$ONEDESK_TAG" release/* --verify-tag --generate-notes --latest

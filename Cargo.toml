@@ -1,8 +1,13 @@
 [package]
 name = "onedesk"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 rust-version = "1.91"
+
+[workspace]
+members = ["android/native"]
+default-members = ["."]
+resolver = "3"
 
 [dependencies]
 getrandom = "0.3"

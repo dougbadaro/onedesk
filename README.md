@@ -8,6 +8,12 @@ Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet.
 
 O aplicativo instalado procura e baixa novas versões em segundo plano ao abrir. Quando o download termina, a atualização é aplicada na próxima abertura. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
 
+## Testar no Android
+
+O [APK do OneDesk](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para tablets e celulares ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite no aplicativo Android.
+
+Ao abrir o OneDesk no Android, ele verifica se existe uma atualização no GitHub. Quando aparecer **Atualizar**, toque para baixar o APK e confirme a instalação na tela do Android. Na primeira atualização, o Android pode pedir permissão para instalar atualizações a partir do OneDesk.
+
 ## Compilar
 
 Com Rust 1.91 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.
