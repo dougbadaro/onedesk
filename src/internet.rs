@@ -2,8 +2,9 @@ use std::io::{self, Read, Write};
 use std::str::FromStr;
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, Watcher};
+use iroh::address_lookup::{AddrFilter, DnsAddressLookup, PkarrResolver};
+use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Handle, Runtime};
 use tokio::time::timeout;
@@ -20,6 +21,12 @@ pub struct Invitation {
     code: [u8; CODE_LEN],
 }
 
+impl Invitation {
+    pub fn endpoint_id(&self) -> EndpointId {
+        self.address.id
+    }
+}
+
 impl FromStr for Invitation {
     type Err = io::Error;
 
@@ -33,7 +40,12 @@ impl FromStr for Invitation {
         if input.len() > 512 {
             return Err(bad());
         }
-        let mut fields = input.trim().split('|');
+        // A console selection or chat message can wrap a single invitation over multiple lines.
+        let canonical: String = input
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let mut fields = canonical.split('|');
         if fields.next() != Some(INVITE_PREFIX) {
             return Err(bad());
         }
@@ -67,17 +79,36 @@ pub struct Internet {
 
 impl Internet {
     pub fn bind(relay_only: bool) -> Result<Self> {
+        let mut builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Default);
+        if relay_only {
+            builder = builder.clear_ip_transports();
+        }
+        Self::bind_endpoint(builder)
+    }
+
+    pub fn bind_saved_host(key: &[u8; 32]) -> Result<Self> {
+        Self::bind_endpoint(
+            Endpoint::builder(presets::N0)
+                .secret_key(SecretKey::from_bytes(key))
+                .addr_filter(AddrFilter::relay_only()),
+        )
+    }
+
+    pub fn bind_viewer() -> Result<Self> {
+        Self::bind_endpoint(
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Default)
+                .address_lookup(DnsAddressLookup::n0_dns())
+                .address_lookup(PkarrResolver::n0_dns()),
+        )
+    }
+
+    fn bind_endpoint(builder: Builder) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .relay_mode(RelayMode::Default)
-            .alpns(vec![ALPN.to_vec()]);
-        if relay_only {
-            builder = builder.clear_ip_transports();
-        }
-        let endpoint = runtime.block_on(builder.bind())?;
+        let endpoint = runtime.block_on(builder.alpns(vec![ALPN.to_vec()]).bind())?;
         Ok(Self { endpoint, runtime })
     }
 
@@ -151,6 +182,23 @@ impl Internet {
                     "O transmissor não respondeu; confira se o convite ainda está ativo",
                 )
             })??;
+        self.open_stream(connection, &invite.code)
+    }
+
+    pub fn reconnect(&self, invite: &Invitation) -> Result<InternetStream> {
+        let connection = self.runtime.block_on(async {
+            if let Ok(Ok(connection)) = timeout(Duration::from_secs(5), self.endpoint.connect(invite.address.clone(), ALPN)).await {
+                return Ok(connection);
+            }
+            timeout(CONNECT_TIMEOUT, self.endpoint.connect(EndpointAddr::new(invite.endpoint_id()), ALPN))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "O computador salvo não está respondendo. Abra o painel de compartilhamento nele e tente novamente."))?
+                .map_err(io::Error::other)
+        })?;
+        self.open_stream(connection, &invite.code)
+    }
+
+    fn open_stream(&self, connection: Connection, code: &[u8; CODE_LEN]) -> Result<InternetStream> {
         let (send, recv) = self
             .runtime
             .block_on(async { timeout(IO_TIMEOUT, connection.open_bi()).await })??;
@@ -160,7 +208,7 @@ impl Internet {
             connection,
             runtime: self.runtime.handle().clone(),
         };
-        session::send_code(&mut stream, &invite.code)?;
+        session::send_code(&mut stream, code)?;
         Ok(stream)
     }
 }
@@ -209,5 +257,39 @@ impl Write for InternetStream {
                 .await
                 .map_err(io::Error::from)?
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol;
+
+    #[test]
+    #[ignore = "usa a descoberta e o relay público do Iroh, com imagem sintética"]
+    fn saved_invitation_reconnects_after_host_restart() {
+        let mut seed = [0; 32];
+        let mut code = [0; CODE_LEN];
+        getrandom::fill(&mut seed).unwrap();
+        getrandom::fill(&mut code).unwrap();
+        let first = Internet::bind_saved_host(&seed).unwrap();
+        let saved: Invitation = first.invite(&code).unwrap().parse().unwrap();
+        first.runtime.block_on(first.endpoint.close());
+        drop(first);
+
+        let reopened = Internet::bind_saved_host(&seed).unwrap();
+        let renewed: Invitation = reopened.invite(&code).unwrap().parse().unwrap();
+        assert_eq!(saved.endpoint_id(), renewed.endpoint_id());
+        let sender = std::thread::spawn(move || {
+            let mut stream = reopened.accept(&code).unwrap();
+            protocol::write_frame(&mut stream, 1, 1, 1, &[10, 20, 30, 255]).unwrap();
+            protocol::read_ack(&mut stream, 1).unwrap();
+        });
+        let receiver = Internet::bind_viewer().unwrap();
+        let mut stream = receiver.reconnect(&saved).unwrap();
+        let frame = protocol::wait_for_first_frame(&mut stream).unwrap();
+        assert_eq!(frame.pixels, [0x001e140a]);
+        protocol::write_ack(&mut stream, frame.sequence).unwrap();
+        sender.join().unwrap();
     }
 }

@@ -16,6 +16,8 @@ fn invitation_accepts_a_current_public_relay_and_rejects_other_addresses() {
     let code = "01".repeat(CODE_LEN);
     let valid = format!("onedesk1|{key}|{relay}|{code}");
     assert!(valid.parse::<Invitation>().is_ok());
+    let wrapped = valid.replace('|', "|\r\n   ");
+    assert_eq!(wrapped.parse::<Invitation>().unwrap().endpoint_id(), key);
     assert!(
         format!("onedesk1|{key}|https://127.0.0.1/|{code}")
             .parse::<Invitation>()

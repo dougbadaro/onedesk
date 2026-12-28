@@ -4,8 +4,9 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-fn launching_without_arguments_shows_an_interactive_menu() {
+fn legacy_menu_can_still_be_opened_explicitly() {
     let mut process = Command::new(env!("CARGO_BIN_EXE_onedesk"))
+        .arg("--menu")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

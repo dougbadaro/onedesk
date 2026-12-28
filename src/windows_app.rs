@@ -30,7 +30,10 @@ pub fn run() -> Result<()> {
                 Ok(())
             }
             Some("host-online") => host_online(),
-            Some("view-online") => view_online(),
+            Some("view-online") => view_online(false),
+            Some("--menu") => menu(),
+            Some("--dashboard-host") => dashboard_host(),
+            Some("--dashboard-view") => view_online(true),
             _ => Err(USAGE.into()),
         };
     }
@@ -63,7 +66,7 @@ fn menu() -> Result<()> {
             "1" => menu_session(true),
             "2" => menu_session(false),
             "3" => host_online(),
-            "4" => view_online(),
+            "4" => view_online(false),
             _ => {
                 eprintln!("Digite 1, 2, 3, 4 ou 0.");
                 continue;
@@ -139,17 +142,28 @@ fn host_online() -> Result<()> {
     let connection = Internet::bind(false)?;
     let mut code = [0; CODE_LEN];
     getrandom::fill(&mut code).map_err(|err| io::Error::other(err.to_string()))?;
-    let invitation = connection.invite(&code)?;
+    share_online(connection, &code)
+}
+
+fn dashboard_host() -> Result<()> {
+    watch_dashboard();
+    let profile = crate::devices::Vault::open()?.profile()?;
+    let connection = Internet::bind_saved_host(&profile.key)?;
+    share_online(connection, &profile.code)
+}
+
+fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
+    let invitation = connection.invite(code)?;
     println!(
         "Envie a linha abaixo apenas para a pessoa que vai visualizar sua tela:\n{invitation}"
     );
     println!("Aguardando o visualizador. Ctrl+C encerra o compartilhamento.");
-    let stream = connection.accept(&code)?;
+    let stream = connection.accept(code)?;
     println!("Visualizador autorizado.");
     share(stream, true)
 }
 
-fn view_online() -> Result<()> {
+fn view_online(saved_route: bool) -> Result<()> {
     let Some(text) = prompt("Cole a linha completa do convite (Enter cancela): ")?
         .filter(|text| !text.is_empty())
     else {
@@ -157,10 +171,27 @@ fn view_online() -> Result<()> {
     };
     let invitation = text.parse()?;
     println!("Conectando ao transmissor...");
-    let connection = Internet::bind(false)?;
-    let stream = connection.connect(&invitation)?;
+    let connection = if saved_route {
+        watch_dashboard();
+        Internet::bind_viewer()?
+    } else {
+        Internet::bind(false)?
+    };
+    let stream = if saved_route {
+        connection.reconnect(&invitation)?
+    } else {
+        connection.connect(&invitation)?
+    };
     let close = stream.closer();
     display(stream, close)
+}
+
+fn watch_dashboard() {
+    // The pipe closes even if Windows terminates the dashboard unexpectedly.
+    thread::spawn(|| {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        std::process::exit(0);
+    });
 }
 
 fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
@@ -293,6 +324,7 @@ fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce())
     window.set_target_fps(0);
     window.update_with_buffer(&displayed.pixels, displayed.width, displayed.height)?;
     protocol::write_ack(&mut stream, displayed.sequence)?;
+    println!("Tela conectada.");
 
     let (frame_sender, frames) = sync_channel::<Frame>(0);
     let (ack_sender, acks) = sync_channel::<u32>(1);

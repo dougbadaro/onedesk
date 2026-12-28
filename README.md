@@ -16,17 +16,19 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 
 ## Compartilhar pela internet
 
-1. Nos dois PCs, abra a versão mais recente do OneDesk. No PC que vai transmitir, escolha **3. Compartilhar pela internet**.
-2. Quando aparecer o convite, copie a linha inteira que começa com `onedesk1|`. Envie o convite em particular para quem vai visualizar a tela e mantenha o transmissor aberto.
-3. No outro PC, escolha **4. Visualizar pela internet** e cole o convite.
+1. Abra o painel do OneDesk em ambos os PCs. No PC que vai transmitir, clique em **Iniciar compartilhamento**.
+2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem vai assistir. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar e salvar**.
+3. Nas próximas sessões, inicie o compartilhamento no transmissor e dê dois cliques no nome dele em **Computadores salvos** no visualizador.
+
+O transmissor precisa manter o compartilhamento ativo no painel. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
 A sessão é criptografada de ponta a ponta. O Iroh pode usar conexão direta ou os [relays públicos de teste](https://docs.iroh.computer/add-a-relay). Esses relays estão sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG com imagem de até 960 × 540 para reduzir a banda. Pelo terminal, as opções equivalentes são `OneDesk.exe host-online` e `OneDesk.exe view-online`.
 
 ## Compartilhar na rede local
 
-1. No PC transmissor, dê dois cliques em `OneDesk.exe` e escolha **1. Compartilhar minha tela**. Informe o IPv4 desse PC na rede local e pressione Enter para usar o caminho sugerido do certificado.
+1. No PC transmissor, execute `OneDesk.exe --menu` e escolha **1. Compartilhar minha tela**. Informe o IPv4 desse PC na rede local e pressione Enter para usar o caminho sugerido do certificado.
 2. Copie o arquivo de certificado indicado no terminal para o outro PC por um meio confiável. Passe o código exibido pelo transmissor apenas para a pessoa autorizada a visualizar a tela. O código e o certificado são novos a cada execução do transmissor.
-3. No segundo PC, dê dois cliques em `OneDesk.exe` e escolha **2. Visualizar outro PC**. Informe o IPv4 do transmissor, o caminho do certificado copiado e o código da sessão. Se o Windows pedir acesso ao firewall, permita o aplicativo na rede privada em uso.
+3. No segundo PC, execute `OneDesk.exe --menu` e escolha **2. Visualizar outro PC**. Informe o IPv4 do transmissor, o caminho do certificado copiado e o código da sessão. Se o Windows pedir acesso ao firewall, permita o aplicativo na rede privada em uso.
 
 Para executar pelo PowerShell, substitua `192.168.1.10` pelo IPv4 do transmissor e use um novo nome de certificado a cada sessão:
 
