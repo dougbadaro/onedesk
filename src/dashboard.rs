@@ -11,13 +11,13 @@ use onedesk::session::Result;
 
 use crate::devices::{Device, Vault, remember};
 
+mod layout;
 mod style;
+use layout::{INITIAL_SIZE, Layout, Slot};
 use style::{ButtonTone, LabelTone, Theme};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const HOME_STATUS: &str = "Pronto para conectar ou compartilhar.";
-const WIDTH: i32 = 900;
-const HEIGHT: i32 = 548;
 
 pub fn run() -> Result<()> {
     nwg::init()?;
@@ -81,118 +81,74 @@ impl Dashboard {
         let mut window = nwg::Window::default();
         nwg::Window::builder()
             .title("OneDesk")
-            .size((WIDTH, HEIGHT))
+            .size(INITIAL_SIZE)
             .center(true)
-            .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
+            .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 28, 700)?;
-        let section = font("Segoe UI", 22, 600)?;
+        let heading = font("Segoe UI", 32, 700)?;
+        let section = font("Segoe UI", 23, 600)?;
         let body = font("Segoe UI", 16, 400)?;
         let strong = font("Segoe UI", 16, 600)?;
         let mut theme = Theme::new();
-        use ButtonTone::{CommandSecondary, Primary, Quiet, Secondary};
-        use LabelTone::{Callout, Command, CommandMuted, Empty, Logo, Muted, Text};
-        let mut label = |text, position, size, font, tone| {
-            label(&window, &mut theme, text, position, size, font, tone)
+        use ButtonTone::{Primary, Quiet, Secondary};
+        use LabelTone::{
+            Accent, ConnectionText, Empty, FooterText, LocalText, Logo, Muted, Text, ToolbarText,
         };
+        use Slot::*;
+        let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
         let mut labels = vec![
-            label("OD", (28, 26), (32, 22), &strong, Logo)?,
-            label("OneDesk", (78, 19), (150, 34), &heading, Text)?,
-            label(
-                "Acesso remoto por convite",
-                (237, 26),
-                (380, 22),
-                &body,
-                Muted,
-            )?,
-            label("Nova conexão", (44, 90), (420, 29), &section, Command)?,
-            label(
-                "Pressione Enter para conectar.",
-                (44, 194),
-                (484, 20),
-                &body,
-                CommandMuted,
-            )?,
-            label(
-                "Compartilhar minha tela",
-                (44, 252),
-                (242, 29),
-                &section,
-                Text,
-            )?,
-            label(
-                "Gere um convite para compartilhar.",
-                (44, 285),
-                (242, 39),
-                &body,
-                Muted,
-            )?,
-            label("Computadores salvos", (342, 252), (514, 29), &section, Text)?,
+            label("OD", MarkText, &strong, Logo)?,
+            label("OneDesk", Brand, &section, ToolbarText)?,
+            label("Este computador", LocalTitle, &section, LocalText)?,
+            label("Computadores salvos", DevicesTitle, &section, Text)?,
         ];
-        let share_state = label("", (53, 335), (226, 22), &strong, Callout)?;
-        let list_help = label("", (342, 285), (514, 24), &body, Muted)?;
-        let empty_list = label(
-            "Nenhum computador salvo",
-            (354, 362),
-            (490, 23),
-            &strong,
-            Empty,
-        )?;
-        let status = label(HOME_STATUS, (40, 510), (675, 36), &body, Muted)?;
-        // Win32 takes the accessible name of an edit from its preceding label.
+        let share_state = label("", ShareStateText, &heading, Accent)?;
+        let list_help = label("", DevicesHint, &body, Muted)?;
+        let empty_list = label("Nenhum computador salvo", Slot::Empty, &strong, Empty)?;
+        let status = label(HOME_STATUS, Status, &body, FooterText)?;
+
+        // Win32 uses the preceding static label as the accessible name of each edit.
         labels.push(label(
-            "Convite do outro PC",
-            (44, 130),
-            (290, 23),
+            "Convite remoto",
+            InviteLabel,
             &strong,
-            Command,
+            ConnectionText,
         )?);
         let entered = input(
             &window,
+            &mut theme,
             "Cole o convite completo",
-            (44, 157),
-            294,
+            Invite,
             512,
             &body,
         )?;
-        let paste = button(
-            &window,
-            &mut theme,
-            "Colar",
-            (346, 154),
-            (76, 35),
-            &strong,
-            CommandSecondary,
-        )?;
+        let paste = button(&window, &mut theme, "Colar", Paste, &strong, Secondary)?;
         labels.push(self::label(
             &window,
             &mut theme,
-            "Nome para salvar (opcional)",
-            (438, 130),
-            (236, 23),
+            "Nome (opcional)",
+            NameLabel,
             &strong,
-            Command,
+            ToolbarText,
         )?);
-        let name = input(&window, "Ex.: PC da loja", (438, 157), 234, 60, &body)?;
-        let mut button = |text, position, size, tone| {
-            button(&window, &mut theme, text, position, size, &strong, tone)
-        };
-        let connect = button("Conectar e salvar", (688, 154), (168, 35), Primary)?;
-        let share = button("Iniciar compartilhamento", (44, 370), (242, 38), Secondary)?;
-        let copy = button("Copiar convite", (44, 414), (242, 31), Secondary)?;
-        let reset = button("Revogar convites anteriores", (44, 450), (242, 28), Quiet)?;
+        let name = input(&window, &mut theme, "Ex.: PC da loja", Name, 60, &body)?;
+
+        let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
+        let connect = button("Conectar e salvar", Connect, Primary)?;
+        let share = button("Iniciar compartilhamento", Share, Secondary)?;
+        let copy = button("Copiar convite", Copy, Secondary)?;
+        let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
+        let join = button("Reconectar", Reconnect, Secondary)?;
+        let forget = button("Remover", Remove, Quiet)?;
+        let stop = button("Encerrar sessão", Stop, Secondary)?;
 
         let mut list = nwg::ListBox::<String>::default();
         nwg::ListBox::builder()
             .parent(&window)
-            .position((342, 318))
-            .size((514, 106))
             .font(Some(&body))
             .build(&mut list)?;
-        let join = button("Reconectar", (590, 438), (130, 34), Secondary)?;
-        let forget = button("Remover", (726, 438), (130, 34), Quiet)?;
-        let stop = button("Encerrar sessão", (728, 505), (148, 33), Secondary)?;
+        theme.place(&list.handle, Devices);
         let mut notice = nwg::Notice::default();
         nwg::Notice::builder().parent(&window).build(&mut notice)?;
         let devices = vault.devices()?;
@@ -476,11 +432,11 @@ impl Dashboard {
         self.stop.set_enabled(busy);
         self.copy.set_enabled(invite_ready);
         self.share_state.set_text(if invite_ready {
-            "Ativo · Convite pronto"
+            "Convite pronto"
         } else if sharing {
             "Preparando convite…"
         } else {
-            "Compartilhamento desligado"
+            "Sem convite ativo"
         });
     }
 }
@@ -500,17 +456,18 @@ fn label(
     parent: &nwg::Window,
     theme: &mut Theme,
     text: &str,
-    position: (i32, i32),
-    size: (i32, i32),
+    slot: Slot,
     font: &nwg::Font,
     tone: LabelTone,
 ) -> Result<nwg::Label> {
+    let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Label::default();
     let mut builder = nwg::Label::builder()
         .parent(parent)
         .text(text)
-        .position(position)
-        .size(size)
+        .position((x, y))
+        .size((width, height))
+        .background_color(theme.label_padding(tone))
         .font(Some(font));
     if matches!(tone, LabelTone::Logo | LabelTone::Empty) {
         builder = builder
@@ -519,6 +476,7 @@ fn label(
     }
     builder.build(&mut control)?;
     theme.label(&control, tone);
+    theme.place(&control.handle, slot);
     Ok(control)
 }
 
@@ -526,41 +484,49 @@ fn button(
     parent: &nwg::Window,
     theme: &mut Theme,
     text: &str,
-    position: (i32, i32),
-    size: (i32, i32),
+    slot: Slot,
     font: &nwg::Font,
     tone: ButtonTone,
 ) -> Result<nwg::Button> {
+    let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Button::default();
     nwg::Button::builder()
         .parent(parent)
         .text(text)
-        .position(position)
-        .size(size)
+        .position((x, y))
+        .size((width, height))
         .font(Some(font))
         .build(&mut control)?;
     theme.button(&control, tone);
+    theme.place(&control.handle, slot);
     Ok(control)
 }
 
 fn input(
     parent: &nwg::Window,
+    theme: &mut Theme,
     placeholder: &str,
-    position: (i32, i32),
-    width: i32,
+    slot: Slot,
     limit: usize,
     font: &nwg::Font,
 ) -> Result<nwg::TextInput> {
+    let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(parent)
         .placeholder_text(Some(placeholder))
-        .position(position)
-        .size((width, 29))
+        .position((x, y))
+        .size((width, height))
+        .background_color(style::input_padding())
         .font(Some(font))
         .limit(limit)
         .build(&mut control)?;
+    theme.place(&control.handle, slot);
     Ok(control)
+}
+
+fn initial_rect(slot: Slot) -> (i32, i32, i32, i32) {
+    Layout::new(INITIAL_SIZE.0, INITIAL_SIZE.1).rect(slot)
 }
 
 fn font(family: &str, size: u32, weight: u32) -> Result<nwg::Font> {

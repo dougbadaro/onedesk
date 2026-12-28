@@ -1,7 +1,10 @@
-use std::mem::size_of;
+use std::{mem::size_of, ptr::null_mut};
 
 use native_windows_gui as nwg;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DC_BRUSH, DC_PEN, DT_CENTER, DT_NOPREFIX,
@@ -14,81 +17,87 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, DLGC_WANTALLKEYS, GetClientRect, GetWindowTextW,
-    SPI_GETHIGHCONTRAST, SendMessageW, SystemParametersInfoW, WM_CHAR, WM_CTLCOLORSTATIC,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_KEYDOWN, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE,
+    BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, BeginDeferWindowPos, DLGC_WANTALLKEYS, DeferWindowPos,
+    EndDeferWindowPos, GetClientRect, GetWindowTextW, MINMAXINFO, SIZE_MINIMIZED,
+    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SystemParametersInfoW,
+    WM_CHAR, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_GETFONT, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WS_OVERLAPPEDWINDOW,
 };
+
+use super::layout::{Layout, MIN_SIZE, Slot};
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BACKGROUND: COLORREF = rgb(241, 245, 251);
-const HEADER: COLORREF = rgb(16, 29, 52);
+const BACKGROUND: COLORREF = rgb(15, 21, 31);
+const TOOLBAR: COLORREF = rgb(22, 30, 43);
+const CONNECTION: COLORREF = rgb(28, 38, 55);
+const PANEL: COLORREF = rgb(26, 36, 52);
+const FIELD: COLORREF = rgb(18, 25, 39);
+const TEXT: COLORREF = rgb(238, 243, 252);
+const MUTED: COLORREF = rgb(170, 186, 209);
+const BORDER: COLORREF = rgb(62, 79, 105);
+const BLUE: COLORREF = rgb(65, 99, 218);
+const ACCENT: COLORREF = rgb(177, 203, 255);
+const TINT: COLORREF = rgb(35, 52, 83);
 const WHITE: COLORREF = rgb(255, 255, 255);
-const TEXT: COLORREF = rgb(21, 36, 60);
-const MUTED: COLORREF = rgb(74, 90, 114);
-const BORDER: COLORREF = rgb(213, 223, 236);
-const BLUE: COLORREF = rgb(28, 79, 191);
-const TINT: COLORREF = rgb(232, 240, 255);
 
 #[derive(Clone, Copy)]
 pub(super) enum LabelTone {
-    Command,
-    CommandMuted,
+    ToolbarText,
+    ConnectionText,
+    LocalText,
     Logo,
     Text,
     Muted,
-    Callout,
+    FooterText,
+    Accent,
     Empty,
-}
-
-impl LabelTone {
-    fn ink(self) -> COLORREF {
-        match self {
-            Self::Command | Self::Logo => WHITE,
-            Self::CommandMuted => rgb(186, 204, 232),
-            Self::Text => TEXT,
-            Self::Muted | Self::Empty => MUTED,
-            Self::Callout => BLUE,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum ButtonTone {
     Primary,
-    CommandSecondary,
     Secondary,
     Quiet,
 }
 
 pub(super) struct Theme {
+    controls: Vec<(HWND, Slot)>,
     labels: Vec<(HWND, LabelTone)>,
     buttons: Vec<(HWND, ButtonTone)>,
-    header: Brush,
-    paper: Brush,
-    logo: Brush,
-    tint: Brush,
     canvas: Brush,
-    border: Brush,
+    toolbar: Brush,
+    connection: Brush,
+    panel: Brush,
+    field: Brush,
+    logo: Brush,
+    divider: Brush,
 }
 
 impl Theme {
     pub(super) fn new() -> Self {
         Self {
+            controls: Vec::new(),
             labels: Vec::new(),
             buttons: Vec::new(),
-            header: Brush::new(HEADER),
-            paper: Brush::new(WHITE),
-            logo: Brush::new(BLUE),
-            tint: Brush::new(TINT),
             canvas: Brush::new(BACKGROUND),
-            border: Brush::new(BORDER),
+            toolbar: Brush::new(TOOLBAR),
+            connection: Brush::new(CONNECTION),
+            panel: Brush::new(PANEL),
+            field: Brush::new(FIELD),
+            logo: Brush::new(BLUE),
+            divider: Brush::new(BORDER),
         }
+    }
+
+    pub(super) fn place(&mut self, handle: &nwg::ControlHandle, slot: Slot) {
+        self.controls.push((handle.hwnd().unwrap().cast(), slot));
     }
 
     pub(super) fn label(&mut self, label: &nwg::Label, tone: LabelTone) {
@@ -104,9 +113,22 @@ impl Theme {
     }
 
     pub(super) fn bind(self, window: &nwg::Window) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+        let hwnd = window.handle.hwnd().unwrap().cast();
+        set_caption_colors(hwnd);
+        self.resize(hwnd);
         nwg::bind_raw_event_handler(&window.handle, 0x10000, move |hwnd, message, w, l| {
             let hwnd = hwnd.cast();
             match message {
+                WM_SIZE if w != SIZE_MINIMIZED as usize => {
+                    self.resize(hwnd);
+                    None
+                }
+                WM_GETMINMAXINFO if l != 0 => {
+                    // Windows supplies the structure and its default maximum size.
+                    let limits = unsafe { &mut *(l as *mut MINMAXINFO) };
+                    set_minimum_size(hwnd, limits);
+                    Some(0)
+                }
                 WM_ERASEBKGND => {
                     self.background(hwnd, w as HDC);
                     Some(1)
@@ -116,14 +138,29 @@ impl Theme {
                     .iter()
                     .find(|(label, _)| *label == l as HWND)
                     .map(|(_, tone)| self.label_colors(w as HDC, *tone) as isize),
+                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if !high_contrast() => {
+                    Some(set_colors(w as HDC, TEXT, self.field.color, self.field.handle) as isize)
+                }
                 WM_DRAWITEM if l != 0 => {
                     // Windows supplies this structure for the duration of WM_DRAWITEM.
                     let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
                     let (_, tone) = self.buttons.iter().find(|(id, _)| *id == item.hwndItem)?;
-                    draw_button(item, *tone);
+                    let surface = self
+                        .controls
+                        .iter()
+                        .find(|(id, _)| *id == item.hwndItem)
+                        .map(|(_, slot)| match slot {
+                            Slot::Paste | Slot::Connect => CONNECTION,
+                            Slot::Stop => TOOLBAR,
+                            Slot::Reconnect | Slot::Remove => BACKGROUND,
+                            _ => PANEL,
+                        })
+                        .unwrap_or(PANEL);
+                    draw_button(item, *tone, surface);
                     Some(1)
                 }
                 WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                    set_caption_colors(hwnd);
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 1) };
                     None
                 }
@@ -132,75 +169,177 @@ impl Theme {
         })
     }
 
+    fn resize(&self, hwnd: HWND) {
+        let metrics = Metrics::new(hwnd);
+        let mut positions = unsafe { BeginDeferWindowPos(self.controls.len() as i32) };
+        for &(child, slot) in &self.controls {
+            if positions.is_null() {
+                return;
+            }
+            let rect = metrics.rect(slot);
+            positions = unsafe {
+                DeferWindowPos(
+                    positions,
+                    child,
+                    null_mut(),
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+        if !positions.is_null() {
+            unsafe {
+                EndDeferWindowPos(positions);
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+            }
+        }
+    }
+
     fn background(&self, window: HWND, dc: HDC) {
-        let mut client: RECT = unsafe { std::mem::zeroed() };
-        unsafe { GetClientRect(window, &mut client) };
+        let metrics = Metrics::new(window);
         if high_contrast() {
-            unsafe { FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW)) };
+            unsafe { FillRect(dc, &metrics.client, GetSysColorBrush(COLOR_WINDOW)) };
             return;
         }
-        let unit = client.right as f32 / super::WIDTH as f32;
-        let rect = |left, top, right, bottom| {
-            let scale = |value: i32| (value as f32 * unit).round() as i32;
-            RECT {
-                left: scale(left),
-                top: scale(top),
-                right: scale(right),
-                bottom: scale(bottom),
-            }
-        };
         unsafe {
-            FillRect(dc, &client, self.canvas.handle);
-            FillRect(dc, &rect(0, 0, super::WIDTH, 66), self.paper.handle);
-            FillRect(dc, &rect(0, 66, super::WIDTH, 67), self.border.handle);
-        }
-        let corner = (16.0 * unit).round() as i32;
-        for card in [rect(24, 238, 306, 484), rect(322, 238, 876, 484)] {
-            rounded_surface(dc, &card, corner, WHITE, BORDER);
-        }
-        rounded_surface(dc, &rect(24, 76, 876, 222), corner, HEADER, HEADER);
-        rounded_surface(dc, &rect(24, 18, 64, 54), corner, BLUE, BLUE);
-        rounded_surface(dc, &rect(44, 326, 286, 361), corner, TINT, TINT);
-        rounded_surface(
-            dc,
-            &rect(342, 318, 856, 425),
-            corner,
-            BACKGROUND,
-            BACKGROUND,
-        );
-        unsafe {
-            FillRect(dc, &rect(0, 496, super::WIDTH, 497), self.border.handle);
+            FillRect(dc, &metrics.client, self.canvas.handle);
+            FillRect(dc, &metrics.rect(Slot::Toolbar), self.toolbar.handle);
             FillRect(
                 dc,
-                &rect(0, 497, super::WIDTH, super::HEIGHT),
-                self.paper.handle,
+                &metrics.rect(Slot::ConnectionBar),
+                self.connection.handle,
             );
+            FillRect(dc, &metrics.rect(Slot::LocalPanel), self.panel.handle);
+            FillRect(dc, &metrics.rect(Slot::DevicesPanel), self.canvas.handle);
+            FillRect(dc, &metrics.rect(Slot::DevicesDivider), self.divider.handle);
+            FillRect(dc, &metrics.rect(Slot::Footer), self.toolbar.handle);
         }
-        let dot = (8.0 * unit).round() as i32;
-        rounded_surface(dc, &rect(24, 515, 32, 523), dot, BLUE, BLUE);
+        let corner = metrics.pixels(14);
+        for (slot, color) in [(Slot::Mark, BLUE), (Slot::Devices, FIELD)] {
+            rounded_surface(dc, &metrics.rect(slot), corner, color, color);
+        }
+        let dot = metrics.pixels(8);
+        rounded_surface(dc, &metrics.rect(Slot::StatusDot), dot, ACCENT, ACCENT);
     }
 
     fn label_colors(&self, dc: HDC, tone: LabelTone) -> HBRUSH {
-        unsafe {
-            let (foreground, background, brush) = if high_contrast() {
-                (
+        if high_contrast() {
+            return unsafe {
+                set_colors(
+                    dc,
                     GetSysColor(COLOR_WINDOWTEXT),
                     GetSysColor(COLOR_WINDOW),
                     GetSysColorBrush(COLOR_WINDOW),
                 )
-            } else {
-                let brush = match tone {
-                    LabelTone::Command | LabelTone::CommandMuted => &self.header,
-                    LabelTone::Logo => &self.logo,
-                    LabelTone::Text | LabelTone::Muted => &self.paper,
-                    LabelTone::Callout => &self.tint,
-                    LabelTone::Empty => &self.canvas,
-                };
-                (tone.ink(), brush.color, brush.handle)
             };
-            SetTextColor(dc, foreground);
-            SetBkColor(dc, background);
-            brush
+        }
+        let (ink, brush) = self.label_palette(tone);
+        set_colors(dc, ink, brush.color, brush.handle)
+    }
+
+    pub(super) fn label_padding(&self, tone: LabelTone) -> Option<[u8; 3]> {
+        padding_color(self.label_palette(tone).1.color)
+    }
+
+    fn label_palette(&self, tone: LabelTone) -> (COLORREF, &Brush) {
+        match tone {
+            LabelTone::ToolbarText => (TEXT, &self.toolbar),
+            LabelTone::ConnectionText => (TEXT, &self.connection),
+            LabelTone::LocalText => (TEXT, &self.panel),
+            LabelTone::Logo => (WHITE, &self.logo),
+            LabelTone::Text => (TEXT, &self.canvas),
+            LabelTone::Muted => (MUTED, &self.canvas),
+            LabelTone::FooterText => (MUTED, &self.toolbar),
+            LabelTone::Accent => (ACCENT, &self.panel),
+            LabelTone::Empty => (MUTED, &self.field),
+        }
+    }
+}
+
+pub(super) fn input_padding() -> Option<[u8; 3]> {
+    padding_color(FIELD)
+}
+
+fn padding_color(color: COLORREF) -> Option<[u8; 3]> {
+    if high_contrast() {
+        return None;
+    }
+    let [red, green, blue, _] = color.to_le_bytes();
+    Some([red, green, blue])
+}
+
+fn set_colors(dc: HDC, ink: COLORREF, background: COLORREF, brush: HBRUSH) -> HBRUSH {
+    unsafe {
+        SetTextColor(dc, ink);
+        SetBkColor(dc, background);
+    }
+    brush
+}
+
+struct Metrics {
+    client: RECT,
+    dpi: i32,
+    layout: Layout,
+}
+
+impl Metrics {
+    fn new(hwnd: HWND) -> Self {
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let width = (client.right * 96 + dpi / 2) / dpi;
+        let height = (client.bottom * 96 + dpi / 2) / dpi;
+        Self {
+            client,
+            dpi,
+            layout: Layout::new(width, height),
+        }
+    }
+
+    fn pixels(&self, value: i32) -> i32 {
+        (value * self.dpi + 48) / 96
+    }
+
+    fn rect(&self, slot: Slot) -> RECT {
+        let (x, y, width, height) = self.layout.rect(slot);
+        RECT {
+            left: self.pixels(x),
+            top: self.pixels(y),
+            right: self.pixels(x + width),
+            bottom: self.pixels(y + height),
+        }
+    }
+}
+
+fn set_minimum_size(hwnd: HWND, limits: &mut MINMAXINFO) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let mut bounds = RECT {
+        right: MIN_SIZE.0 * dpi as i32 / 96,
+        bottom: MIN_SIZE.1 * dpi as i32 / 96,
+        ..RECT::default()
+    };
+    unsafe { AdjustWindowRectExForDpi(&mut bounds, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+    limits.ptMinTrackSize.x = bounds.right - bounds.left;
+    limits.ptMinTrackSize.y = bounds.bottom - bounds.top;
+}
+
+fn set_caption_colors(hwnd: HWND) {
+    let (background, text) = if high_contrast() {
+        (u32::MAX, u32::MAX) // DWMWA_COLOR_DEFAULT
+    } else {
+        (TOOLBAR, TEXT)
+    };
+    for (attribute, color) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, text)] {
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute as u32,
+                (&color as *const COLORREF).cast(),
+                size_of::<COLORREF>() as u32,
+            );
         }
     }
 }
@@ -231,7 +370,7 @@ pub(super) fn bind_enter(
     })
 }
 
-fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
+fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
     let disabled = item.itemState & ODS_DISABLED != 0;
     let pressed = item.itemState & ODS_SELECTED != 0;
     let focus = item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0;
@@ -258,17 +397,15 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
             }
         }
     } else if disabled {
-        (rgb(245, 247, 250), BORDER, rgb(103, 119, 141))
+        (surface, BORDER, rgb(141, 158, 183))
     } else {
         match tone {
             ButtonTone::Primary => {
-                let fill = if pressed { rgb(20, 56, 140) } else { BLUE };
+                let fill = if pressed { rgb(54, 83, 194) } else { BLUE };
                 (fill, fill, WHITE)
             }
-            ButtonTone::Secondary | ButtonTone::CommandSecondary => {
-                (if pressed { TINT } else { WHITE }, BORDER, TEXT)
-            }
-            ButtonTone::Quiet => (if pressed { TINT } else { WHITE }, WHITE, BLUE),
+            ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
+            ButtonTone::Quiet => (if pressed { TINT } else { surface }, surface, ACCENT),
         }
     };
     let mut text = [0u16; 128];
@@ -282,13 +419,9 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
             FrameRect(dc, &rect, border.handle);
         }
     } else {
-        let surface = match tone {
-            ButtonTone::Primary | ButtonTone::CommandSecondary => HEADER,
-            ButtonTone::Secondary | ButtonTone::Quiet => WHITE,
-        };
         let paper = Brush::new(surface);
         unsafe { FillRect(dc, &rect, paper.handle) };
-        let outline = if focus { BLUE } else { outline };
+        let outline = if focus { ACCENT } else { outline };
         rounded_surface(dc, &rect, (rect.bottom - rect.top) / 4, background, outline);
     }
     unsafe {
