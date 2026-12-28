@@ -14,10 +14,12 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_SETSTYLE, BS_OWNERDRAW, GetClientRect, GetWindowTextW, SPI_GETHIGHCONTRAST, SendMessageW,
-    SystemParametersInfoW, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETFONT,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, DLGC_WANTALLKEYS, GetClientRect, GetWindowTextW,
+    SPI_GETHIGHCONTRAST, SendMessageW, SystemParametersInfoW, WM_CHAR, WM_CTLCOLORSTATIC,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_KEYDOWN, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE,
 };
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -35,8 +37,8 @@ const TINT: COLORREF = rgb(232, 240, 255);
 
 #[derive(Clone, Copy)]
 pub(super) enum LabelTone {
-    Header,
-    HeaderMuted,
+    Command,
+    CommandMuted,
     Logo,
     Text,
     Muted,
@@ -47,8 +49,8 @@ pub(super) enum LabelTone {
 impl LabelTone {
     fn ink(self) -> COLORREF {
         match self {
-            Self::Header | Self::Logo => WHITE,
-            Self::HeaderMuted => rgb(186, 204, 232),
+            Self::Command | Self::Logo => WHITE,
+            Self::CommandMuted => rgb(186, 204, 232),
             Self::Text => TEXT,
             Self::Muted | Self::Empty => MUTED,
             Self::Callout => BLUE,
@@ -59,6 +61,7 @@ impl LabelTone {
 #[derive(Clone, Copy)]
 pub(super) enum ButtonTone {
     Primary,
+    CommandSecondary,
     Secondary,
     Quiet,
 }
@@ -148,27 +151,33 @@ impl Theme {
         };
         unsafe {
             FillRect(dc, &client, self.canvas.handle);
-            FillRect(dc, &rect(0, 0, super::WIDTH, 104), self.header.handle);
+            FillRect(dc, &rect(0, 0, super::WIDTH, 66), self.paper.handle);
+            FillRect(dc, &rect(0, 66, super::WIDTH, 67), self.border.handle);
         }
         let corner = (16.0 * unit).round() as i32;
-        for card in [
-            rect(24, 124, 434, 378),
-            rect(450, 124, 860, 378),
-            rect(24, 394, 860, 545),
-        ] {
+        for card in [rect(24, 238, 306, 484), rect(322, 238, 876, 484)] {
             rounded_surface(dc, &card, corner, WHITE, BORDER);
         }
-        rounded_surface(dc, &rect(26, 28, 74, 76), corner, BLUE, BLUE);
-        rounded_surface(dc, &rect(470, 218, 840, 266), corner, TINT, TINT);
-        rounded_surface(dc, &rect(44, 470, 840, 530), corner, BACKGROUND, BACKGROUND);
+        rounded_surface(dc, &rect(24, 76, 876, 222), corner, HEADER, HEADER);
+        rounded_surface(dc, &rect(24, 18, 64, 54), corner, BLUE, BLUE);
+        rounded_surface(dc, &rect(44, 326, 286, 361), corner, TINT, TINT);
+        rounded_surface(
+            dc,
+            &rect(342, 318, 856, 425),
+            corner,
+            BACKGROUND,
+            BACKGROUND,
+        );
         unsafe {
-            FillRect(dc, &rect(0, 560, super::WIDTH, 561), self.border.handle);
+            FillRect(dc, &rect(0, 496, super::WIDTH, 497), self.border.handle);
             FillRect(
                 dc,
-                &rect(0, 561, super::WIDTH, super::HEIGHT),
+                &rect(0, 497, super::WIDTH, super::HEIGHT),
                 self.paper.handle,
             );
         }
+        let dot = (8.0 * unit).round() as i32;
+        rounded_surface(dc, &rect(24, 515, 32, 523), dot, BLUE, BLUE);
     }
 
     fn label_colors(&self, dc: HDC, tone: LabelTone) -> HBRUSH {
@@ -181,7 +190,7 @@ impl Theme {
                 )
             } else {
                 let brush = match tone {
-                    LabelTone::Header | LabelTone::HeaderMuted => &self.header,
+                    LabelTone::Command | LabelTone::CommandMuted => &self.header,
                     LabelTone::Logo => &self.logo,
                     LabelTone::Text | LabelTone::Muted => &self.paper,
                     LabelTone::Callout => &self.tint,
@@ -194,6 +203,32 @@ impl Theme {
             brush
         }
     }
+}
+
+pub(super) fn bind_enter(
+    source: &nwg::ControlHandle,
+    button: &nwg::Button,
+) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+    let button = button.handle.hwnd().unwrap().cast();
+    nwg::bind_raw_event_handler(source, 0x10000, move |_, message, key, key_data| {
+        if key != usize::from(VK_RETURN) {
+            return None;
+        }
+        match message {
+            WM_GETDLGCODE if key_data != 0 => Some(DLGC_WANTALLKEYS as isize),
+            WM_KEYDOWN => {
+                // Ignore autorepeat and use the same action as clicking the button.
+                unsafe {
+                    if key_data & (1 << 30) == 0 && IsWindowEnabled(button) != 0 {
+                        SendMessageW(button, BM_CLICK, 0, 0);
+                    }
+                }
+                Some(0)
+            }
+            WM_CHAR => Some(0),
+            _ => None,
+        }
+    })
 }
 
 fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
@@ -230,7 +265,9 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
                 let fill = if pressed { rgb(20, 56, 140) } else { BLUE };
                 (fill, fill, WHITE)
             }
-            ButtonTone::Secondary => (if pressed { TINT } else { WHITE }, BORDER, TEXT),
+            ButtonTone::Secondary | ButtonTone::CommandSecondary => {
+                (if pressed { TINT } else { WHITE }, BORDER, TEXT)
+            }
             ButtonTone::Quiet => (if pressed { TINT } else { WHITE }, WHITE, BLUE),
         }
     };
@@ -245,7 +282,11 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone) {
             FrameRect(dc, &rect, border.handle);
         }
     } else {
-        let paper = Brush::new(WHITE);
+        let surface = match tone {
+            ButtonTone::Primary | ButtonTone::CommandSecondary => HEADER,
+            ButtonTone::Secondary | ButtonTone::Quiet => WHITE,
+        };
+        let paper = Brush::new(surface);
         unsafe { FillRect(dc, &rect, paper.handle) };
         let outline = if focus { BLUE } else { outline };
         rounded_surface(dc, &rect, (rect.bottom - rect.top) / 4, background, outline);
