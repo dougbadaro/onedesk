@@ -11,15 +11,22 @@ use onedesk::session::Result;
 
 use crate::devices::{Device, Vault, remember};
 
+mod style;
+use style::{ButtonTone, LabelTone, Theme};
+
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const HOME_STATUS: &str = "Pronto para compartilhar ou conectar.";
+const HOME_STATUS: &str = "Pronto para conectar ou compartilhar.";
+const WIDTH: i32 = 884;
+const HEIGHT: i32 = 630;
 
 pub fn run() -> Result<()> {
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
     let vault = Vault::open()?;
     let _lock = vault.lock_dashboard()?;
-    let dashboard = Rc::new(Dashboard::new(vault)?);
+    let (dashboard, theme) = Dashboard::new(vault)?;
+    let dashboard = Rc::new(dashboard);
+    let theme_handler = theme.bind(&dashboard.window)?;
     let weak = Rc::downgrade(&dashboard);
     let handler =
         nwg::full_bind_event_handler(&dashboard.window.handle, move |event, _, handle| {
@@ -27,8 +34,10 @@ pub fn run() -> Result<()> {
                 panel.event(event, handle);
             }
         });
+    dashboard.window.set_visible(true);
     nwg::dispatch_thread_events();
     nwg::unbind_event_handler(&handler);
+    nwg::unbind_raw_event_handler(&theme_handler)?;
     Ok(())
 }
 
@@ -36,6 +45,8 @@ struct Dashboard {
     window: nwg::Window,
     list: nwg::ListBox<String>,
     list_help: nwg::Label,
+    empty_list: nwg::Label,
+    share_state: nwg::Label,
     join: nwg::Button,
     forget: nwg::Button,
     entered: nwg::TextInput,
@@ -49,7 +60,7 @@ struct Dashboard {
     status: nwg::Label,
     notice: nwg::Notice,
     _labels: Vec<nwg::Label>,
-    _fonts: [nwg::Font; 2],
+    _fonts: [nwg::Font; 4],
     vault: Vault,
     devices: RefCell<Vec<Device>>,
     outgoing: RefCell<Option<String>>,
@@ -57,118 +68,160 @@ struct Dashboard {
 }
 
 impl Dashboard {
-    fn new(vault: Vault) -> Result<Self> {
+    fn new(vault: Vault) -> Result<(Self, Theme)> {
         let mut window = nwg::Window::default();
         nwg::Window::builder()
-            .title(concat!("OneDesk ", env!("CARGO_PKG_VERSION")))
-            .size((804, 514))
+            .title("OneDesk")
+            .size((WIDTH, HEIGHT))
             .center(true)
-            .flags(
-                nwg::WindowFlags::WINDOW
-                    | nwg::WindowFlags::MINIMIZE_BOX
-                    | nwg::WindowFlags::VISIBLE,
-            )
+            .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
             .build(&mut window)?;
-        let mut heading = nwg::Font::default();
-        let mut section = nwg::Font::default();
-        nwg::Font::builder()
-            .family("Segoe UI")
-            .size(32)
-            .weight(700)
-            .build(&mut heading)?;
-        nwg::Font::builder()
-            .family("Segoe UI")
-            .size(18)
-            .weight(600)
-            .build(&mut section)?;
 
-        let labels = vec![
-            label(&window, "OneDesk", (24, 17), (750, 46), Some(&heading))?,
+        let heading = font("Segoe UI", 32, 700)?;
+        let section = font("Segoe UI", 22, 600)?;
+        let body = font("Segoe UI", 16, 400)?;
+        let strong = font("Segoe UI", 16, 600)?;
+        let mut theme = Theme::new();
+        use ButtonTone::{Primary, Quiet, Secondary};
+        use LabelTone::{Callout, Empty, Header, HeaderMuted, Logo, Muted, Text};
+        let mut label = |text, position, size, font, tone| {
+            label(&window, &mut theme, text, position, size, font, tone)
+        };
+        let mut labels = vec![
+            label("OD", (30, 40), (40, 26), &section, Logo)?,
+            label("OneDesk", (88, 20), (400, 38), &heading, Header)?,
             label(
-                &window,
-                "Compartilhamento de tela pela internet",
-                (26, 66),
-                (740, 24),
-                None,
+                "Compartilhamento de tela",
+                (90, 58),
+                (420, 26),
+                &body,
+                HeaderMuted,
+            )?,
+            label("Conectar a outro PC", (44, 142), (370, 29), &section, Text)?,
+            label(
+                "Veja a tela de outro computador por convite.",
+                (44, 176),
+                (370, 25),
+                &body,
+                Muted,
             )?,
             label(
-                &window,
-                "Computadores salvos",
-                (24, 112),
-                (323, 30),
-                Some(&section),
+                "Compartilhar minha tela",
+                (470, 142),
+                (370, 29),
+                &section,
+                Text,
             )?,
             label(
-                &window,
-                "Conectar por convite",
-                (374, 112),
-                (404, 30),
-                Some(&section),
+                "Permita que outra pessoa veja sua tela.",
+                (470, 176),
+                (370, 25),
+                &body,
+                Muted,
             )?,
             label(
-                &window,
-                "Nome para salvar (opcional)",
-                (374, 188),
-                (400, 20),
-                None,
+                "Envie o convite em particular.",
+                (470, 320),
+                (370, 26),
+                &body,
+                Muted,
             )?,
-            label(
-                &window,
-                "Compartilhar esta tela",
-                (374, 307),
-                (404, 30),
-                Some(&section),
-            )?,
-            label(
-                &window,
-                "O acesso fica disponível enquanto você mantiver o compartilhamento ativo.",
-                (374, 339),
-                (400, 43),
-                None,
-            )?,
+            label("Computadores salvos", (44, 406), (370, 29), &section, Text)?,
+            label("Sessão", (24, 566), (682, 21), &strong, Text)?,
         ];
+        let share_state = label("", (484, 234), (344, 24), &strong, Callout)?;
+        let list_help = label("", (44, 442), (790, 22), &body, Muted)?;
+        let empty_list = label(
+            "Nenhum computador salvo",
+            (56, 492),
+            (772, 23),
+            &strong,
+            Empty,
+        )?;
+        let status = label(HOME_STATUS, (24, 587), (682, 40), &body, Muted)?;
+        // Win32 takes the accessible name of an edit from its preceding label.
+        labels.push(label(
+            "Convite do outro PC",
+            (44, 213),
+            (370, 23),
+            &strong,
+            Text,
+        )?);
+        let entered = input(
+            &window,
+            "Cole o convite completo",
+            (44, 239),
+            268,
+            512,
+            &body,
+        )?;
+        let paste = button(
+            &window,
+            &mut theme,
+            "Colar",
+            (322, 236),
+            (92, 36),
+            &strong,
+            Secondary,
+        )?;
+        labels.push(self::label(
+            &window,
+            &mut theme,
+            "Nome para salvar (opcional)",
+            (44, 277),
+            (370, 23),
+            &strong,
+            Text,
+        )?);
+        let name = input(&window, "Ex.: PC da loja", (44, 309), 182, 60, &body)?;
+        let mut button = |text, position, size, tone| {
+            button(&window, &mut theme, text, position, size, &strong, tone)
+        };
+        let connect = button("Conectar e salvar", (236, 305), (178, 40), Primary)?;
+        let share = button("Iniciar compartilhamento", (470, 276), (223, 36), Primary)?;
+        let copy = button("Copiar convite", (703, 276), (137, 36), Secondary)?;
+        let reset = button("Revogar convites anteriores", (466, 346), (218, 28), Quiet)?;
+
         let mut list = nwg::ListBox::<String>::default();
         nwg::ListBox::builder()
             .parent(&window)
-            .position((24, 153))
-            .size((323, 231))
+            .position((44, 470))
+            .size((796, 60))
+            .font(Some(&body))
             .build(&mut list)?;
-        let list_help = label(&window, "", (24, 393), (323, 26), None)?;
-        let status = label(&window, HOME_STATUS, (24, 470), (630, 43), None)?;
+        let join = button("Reconectar", (568, 406), (128, 32), Secondary)?;
+        let forget = button("Remover", (706, 406), (134, 32), Quiet)?;
+        let stop = button("Encerrar sessão", (718, 571), (142, 34), Secondary)?;
         let mut notice = nwg::Notice::default();
         nwg::Notice::builder().parent(&window).build(&mut notice)?;
         let devices = vault.devices()?;
         let dashboard = Self {
-            join: button(&window, "Conectar", (24, 421), (156, 34))?,
-            forget: button(&window, "Esquecer", (190, 421), (157, 34))?,
-            entered: input(&window, "Convite do outro computador", (374, 150), 323, 512)?,
-            paste: button(&window, "Colar", (705, 149), (73, 31))?,
-            name: input(&window, "Ex.: PC da loja", (374, 211), 404, 60)?,
-            connect: button(&window, "Conectar e salvar", (374, 253), (404, 35))?,
-            share: button(&window, "Iniciar compartilhamento", (374, 386), (235, 35))?,
-            copy: button(&window, "Copiar convite", (618, 386), (160, 35))?,
-            reset: button(
-                &window,
-                "Revogar convites anteriores",
-                (374, 429),
-                (240, 29),
-            )?,
-            stop: button(&window, "Encerrar", (666, 469), (112, 32))?,
+            join,
+            forget,
+            entered,
+            paste,
+            name,
+            connect,
+            share,
+            copy,
+            reset,
+            stop,
             window,
             list,
             list_help,
+            empty_list,
+            share_state,
             status,
             notice,
             _labels: labels,
-            _fonts: [heading, section],
+            _fonts: [heading, section, body, strong],
             vault,
             devices: RefCell::new(devices),
             outgoing: RefCell::new(None),
             job: RefCell::new(None),
         };
         dashboard.refresh_list();
-        dashboard.refresh_buttons();
-        Ok(dashboard)
+        Ok((dashboard, theme))
     }
 
     fn event(&self, event: nwg::Event, handle: nwg::ControlHandle) {
@@ -213,7 +266,7 @@ impl Dashboard {
             self.start_view(self.entered.text(), Some(self.name.text()));
         } else if handle == self.share.handle {
             self.start(
-                "--dashboard-host",
+                SessionKind::Share,
                 None,
                 None,
                 "Preparando compartilhamento pela internet…",
@@ -254,18 +307,24 @@ impl Dashboard {
             invitation: invitation.clone(),
         });
         self.start(
-            "--dashboard-view",
+            SessionKind::View,
             Some(&invitation),
             remember,
             "Conectando ao outro computador…",
         );
     }
 
-    fn start(&self, mode: &str, input: Option<&str>, remember: Option<Device>, status: &str) {
+    fn start(
+        &self,
+        kind: SessionKind,
+        input: Option<&str>,
+        remember: Option<Device>,
+        status: &str,
+    ) {
         if self.job.borrow().is_some() {
             return;
         }
-        match Job::start(mode, input, remember, self.notice.sender()) {
+        match Job::start(kind, input, remember, self.notice.sender()) {
             Ok(job) => {
                 *self.job.borrow_mut() = Some(job);
                 self.status.set_text(status);
@@ -351,7 +410,7 @@ impl Dashboard {
             return;
         };
         if !self.confirm(
-            "Esquecer computador",
+            "Remover computador",
             "Remover este computador da lista de conexões salvas?",
         ) {
             return;
@@ -389,17 +448,24 @@ impl Dashboard {
         let devices = self.devices.borrow();
         self.list
             .set_collection(devices.iter().map(|device| device.name.clone()).collect());
+        self.list.set_visible(!devices.is_empty());
+        self.empty_list.set_visible(devices.is_empty());
         self.list_help.set_text(if devices.is_empty() {
-            "Os computadores aparecem após a primeira conexão."
+            "Conecte por convite para salvar o primeiro computador."
         } else {
-            "Dê dois cliques em um computador para conectar."
+            "Selecione um computador para reconectar ou dê dois cliques."
         });
         drop(devices);
         self.refresh_buttons();
     }
 
     fn refresh_buttons(&self) {
-        let busy = self.job.borrow().is_some();
+        let job = self.job.borrow();
+        let busy = job.is_some();
+        let sharing = job
+            .as_ref()
+            .is_some_and(|job| job.kind == SessionKind::Share);
+        let invite_ready = self.outgoing.borrow().is_some();
         let selected = self.list.selection().is_some();
         self.join.set_enabled(!busy && selected);
         self.forget.set_enabled(!busy && selected);
@@ -407,7 +473,14 @@ impl Dashboard {
         self.share.set_enabled(!busy);
         self.reset.set_enabled(!busy);
         self.stop.set_enabled(busy);
-        self.copy.set_enabled(self.outgoing.borrow().is_some());
+        self.copy.set_enabled(invite_ready);
+        self.share_state.set_text(if invite_ready {
+            "Compartilhamento ativo · Convite pronto"
+        } else if sharing {
+            "Preparando convite…"
+        } else {
+            "Compartilhamento desligado"
+        });
     }
 }
 
@@ -424,27 +497,38 @@ fn extract_invite(text: String) -> Option<String> {
 
 fn label(
     parent: &nwg::Window,
+    theme: &mut Theme,
     text: &str,
     position: (i32, i32),
     size: (i32, i32),
-    font: Option<&nwg::Font>,
+    font: &nwg::Font,
+    tone: LabelTone,
 ) -> Result<nwg::Label> {
     let mut control = nwg::Label::default();
-    nwg::Label::builder()
+    let mut builder = nwg::Label::builder()
         .parent(parent)
         .text(text)
         .position(position)
         .size(size)
-        .font(font)
-        .build(&mut control)?;
+        .font(Some(font));
+    if matches!(tone, LabelTone::Logo | LabelTone::Empty) {
+        builder = builder
+            .h_align(nwg::HTextAlign::Center)
+            .v_align(nwg::VTextAlign::Center);
+    }
+    builder.build(&mut control)?;
+    theme.label(&control, tone);
     Ok(control)
 }
 
 fn button(
     parent: &nwg::Window,
+    theme: &mut Theme,
     text: &str,
     position: (i32, i32),
     size: (i32, i32),
+    font: &nwg::Font,
+    tone: ButtonTone,
 ) -> Result<nwg::Button> {
     let mut control = nwg::Button::default();
     nwg::Button::builder()
@@ -452,7 +536,9 @@ fn button(
         .text(text)
         .position(position)
         .size(size)
+        .font(Some(font))
         .build(&mut control)?;
+    theme.button(&control, tone);
     Ok(control)
 }
 
@@ -462,16 +548,28 @@ fn input(
     position: (i32, i32),
     width: i32,
     limit: usize,
+    font: &nwg::Font,
 ) -> Result<nwg::TextInput> {
     let mut control = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(parent)
         .placeholder_text(Some(placeholder))
         .position(position)
-        .size((width, 27))
+        .size((width, 29))
+        .font(Some(font))
         .limit(limit)
         .build(&mut control)?;
     Ok(control)
+}
+
+fn font(family: &str, size: u32, weight: u32) -> Result<nwg::Font> {
+    let mut font = nwg::Font::default();
+    nwg::Font::builder()
+        .family(family)
+        .size(size)
+        .weight(weight)
+        .build(&mut font)?;
+    Ok(font)
 }
 
 enum EngineEvent {
@@ -484,6 +582,7 @@ enum EngineEvent {
 }
 
 struct Job {
+    kind: SessionKind,
     process: Child,
     _lifetime: ChildStdin,
     events: Receiver<EngineEvent>,
@@ -492,15 +591,24 @@ struct Job {
     failed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Share,
+    View,
+}
+
 impl Job {
     fn start(
-        mode: &str,
+        kind: SessionKind,
         input: Option<&str>,
         remember: Option<Device>,
         notice: nwg::NoticeSender,
     ) -> io::Result<Self> {
         let mut process = Command::new(std::env::current_exe()?)
-            .arg(mode)
+            .arg(match kind {
+                SessionKind::Share => "--dashboard-host",
+                SessionKind::View => "--dashboard-view",
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -528,6 +636,7 @@ impl Job {
             true,
         );
         Ok(Self {
+            kind,
             process,
             _lifetime: stdin,
             events,
