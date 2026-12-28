@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 use lz4_flex::block;
 
@@ -9,6 +10,7 @@ const INTERNET_WIDTH: u32 = 960;
 const INTERNET_HEIGHT: u32 = 540;
 const MAX_JPEG_BYTES: usize = 512 * 1024;
 const MAX_INTERNET_SOURCE_EDGE: u32 = 8192;
+const MAX_CAPTURE_ERROR: usize = 512;
 
 #[derive(Debug)]
 pub struct Frame {
@@ -16,6 +18,26 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+}
+
+#[derive(Debug)]
+struct RemoteCaptureError(String);
+
+impl std::fmt::Display for RemoteCaptureError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "No transmissor: {}", self.0)
+    }
+}
+
+impl std::error::Error for RemoteCaptureError {}
+
+pub fn acknowledge_capture_error(writer: &mut impl Write, error: &io::Error) {
+    if error
+        .get_ref()
+        .is_some_and(|source| source.is::<RemoteCaptureError>())
+    {
+        let _ = write_ack(writer, 0);
+    }
 }
 
 pub fn write_frame(
@@ -106,6 +128,39 @@ pub fn write_heartbeat(writer: &mut impl Write) -> io::Result<()> {
     writer.flush()
 }
 
+pub fn write_capture_error(writer: &mut impl Write, message: &str) -> io::Result<()> {
+    if message.is_empty()
+        || message.len() > MAX_CAPTURE_ERROR
+        || message.chars().any(char::is_control)
+    {
+        return Err(invalid("Mensagem de captura inválida"));
+    }
+    write_payload(writer, 0, 0, 0, 0, message.as_bytes())
+}
+
+pub fn wait_for_first_frame(reader: &mut impl Read) -> io::Result<Frame> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match read_frame(reader) {
+            Ok(Some(frame)) => return Ok(frame),
+            Ok(None) if Instant::now() < deadline => continue,
+            Ok(None) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "O transmissor não enviou o primeiro quadro",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "O transmissor encerrou antes de enviar o primeiro quadro",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
     let mut header = [0; HEADER_LEN];
     reader.read_exact(&mut header)?;
@@ -115,6 +170,20 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
 
     let [sequence, width, height, encoded_length] = [0, 4, 8, 12]
         .map(|offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap()));
+    if sequence == 0 && width == 0 && height == 0 {
+        let length = encoded_length as usize;
+        if length > MAX_CAPTURE_ERROR {
+            return Err(invalid("Mensagem de captura excede o tamanho permitido"));
+        }
+        let mut payload = vec![0; length];
+        reader.read_exact(&mut payload)?;
+        let message =
+            std::str::from_utf8(&payload).map_err(|_| invalid("Mensagem de captura inválida"))?;
+        if message.chars().any(char::is_control) {
+            return Err(invalid("Mensagem de captura inválida"));
+        }
+        return Err(io::Error::other(RemoteCaptureError(message.to_owned())));
+    }
     let bytes = frame_bytes(width, height)?;
     let jpeg = encoded_length & JPEG_FLAG != 0;
     let length = (encoded_length & !JPEG_FLAG) as usize;

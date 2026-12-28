@@ -2,19 +2,21 @@
 
 Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
 
-## Baixar para Windows x64
+## Instalar no Windows x64
 
-[Baixe o OneDesk.exe no GitHub](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe). Execute o mesmo arquivo nos dois PCs.
+[Baixe o instalador OneDesk-Setup.exe](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Setup.exe) em cada PC. Depois da instalação, abra o OneDesk pelo menu Iniciar.
 
-Cada tag de versão no formato `vX.Y.Z` gera uma release com o executável atualizado.
+O aplicativo instalado procura e baixa novas versões em segundo plano ao abrir. Quando o download termina, a atualização é aplicada na próxima abertura. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
 
 ## Compilar
 
 Com Rust 1.91 ou mais recente e uma toolchain Windows funcional, execute `cargo build --release --locked`. Use o mesmo `target\release\onedesk.exe` nos dois PCs. Na toolchain padrão do Rust para Windows, instale também as ferramentas de compilação C++ e o Windows SDK.
 
+Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos de atualização. Para empacotar localmente, use `scripts/package-windows.ps1 -Version X.Y.Z` com o `vpk` 1.2.161.
+
 ## Compartilhar pela internet
 
-1. Nos dois PCs, abra o OneDesk **v0.2.0 ou mais recente**. No PC que vai transmitir, escolha **3. Compartilhar pela internet**.
+1. Nos dois PCs, abra a versão mais recente do OneDesk. No PC que vai transmitir, escolha **3. Compartilhar pela internet**.
 2. Quando aparecer o convite, copie a linha inteira que começa com `onedesk1|`. Envie o convite em particular para quem vai visualizar a tela e mantenha o transmissor aberto.
 3. No outro PC, escolha **4. Visualizar pela internet** e cole o convite.
 

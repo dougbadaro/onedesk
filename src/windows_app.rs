@@ -6,11 +6,12 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dxgi_capture_rs::{CaptureError, DXGIManager};
 use minifb::{Key, ScaleMode, Window, WindowOptions};
 use onedesk::internet::Internet;
 use onedesk::protocol::{self, Frame};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
+
+use crate::capture::DesktopCapture;
 
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
 const DEFAULT_PORT: u16 = 47777;
@@ -195,24 +196,31 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
 }
 
 fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
-    let mut capture = DXGIManager::new(16).map_err(capture_error)?;
+    let mut capture =
+        DesktopCapture::new().map_err(|error| report_capture_failure(&mut stream, error))?;
     let mut sequence = 1u32;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
     let result = loop {
-        match capture.capture_frame_components() {
-            Ok((bgra, (width, height))) => {
+        match capture.frame() {
+            Ok(Some(frame)) => {
                 let captured = Instant::now();
                 let sent = if internet {
                     protocol::write_internet_frame(
                         &mut stream,
                         sequence,
-                        width as u32,
-                        height as u32,
-                        &bgra,
+                        frame.width,
+                        frame.height,
+                        &frame.pixels,
                     )
                 } else {
-                    protocol::write_frame(&mut stream, sequence, width as u32, height as u32, &bgra)
+                    protocol::write_frame(
+                        &mut stream,
+                        sequence,
+                        frame.width,
+                        frame.height,
+                        &frame.pixels,
+                    )
                 };
                 if let Err(error) = sent.and_then(|()| protocol::read_ack(&mut stream, sequence)) {
                     break Err(error);
@@ -221,7 +229,7 @@ fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
                 last_send = Instant::now();
                 sequence = sequence.checked_add(1).unwrap_or(1);
             }
-            Err(CaptureError::Timeout) => {
+            Ok(None) => {
                 if last_send.elapsed() >= Duration::from_secs(1) {
                     if let Err(error) = protocol::write_heartbeat(&mut stream) {
                         break Err(error);
@@ -229,7 +237,7 @@ fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
                     last_send = Instant::now();
                 }
             }
-            Err(error) => break Err(capture_error(error)),
+            Err(error) => break Err(report_capture_failure(&mut stream, error)),
         }
     };
     samples.report();
@@ -266,8 +274,12 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
 }
 
 fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce()) -> Result<()> {
+    println!("Aguardando o primeiro quadro do transmissor...");
+    let first = protocol::wait_for_first_frame(&mut stream).inspect_err(|error| {
+        protocol::acknowledge_capture_error(&mut stream, error);
+    })?;
     // The Windows backend retains the last buffer pointer for later WM_PAINT events.
-    let mut displayed = None;
+    let mut displayed = first;
     let mut window = Window::new(
         "OneDesk | Visualizador",
         960,
@@ -279,6 +291,8 @@ fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce())
         },
     )?;
     window.set_target_fps(0);
+    window.update_with_buffer(&displayed.pixels, displayed.width, displayed.height)?;
+    protocol::write_ack(&mut stream, displayed.sequence)?;
 
     let (frame_sender, frames) = sync_channel::<Frame>(0);
     let (ack_sender, acks) = sync_channel::<u32>(1);
@@ -288,7 +302,10 @@ fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce())
                 Ok(Some(frame)) => frame,
                 Ok(None) => continue,
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    protocol::acknowledge_capture_error(&mut stream, &error);
+                    return Err(error.into());
+                }
             };
             if frame_sender.send(frame).is_err() {
                 return Ok(());
@@ -310,7 +327,7 @@ fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce())
                     break;
                 }
                 let sequence = frame.sequence;
-                drop(displayed.replace(frame));
+                displayed = frame;
                 if ack_sender.send(sequence).is_err() {
                     break;
                 }
@@ -350,8 +367,12 @@ fn parse_code(input: &str) -> Result<[u8; CODE_LEN]> {
     Ok(code)
 }
 
-fn capture_error(error: impl std::fmt::Debug) -> io::Error {
-    io::Error::other(format!("Captura DXGI: {error:?}"))
+fn report_capture_failure(stream: &mut (impl Read + Write), error: io::Error) -> io::Error {
+    let message = "O Windows não conseguiu capturar a tela. Verifique se o monitor está ativo e a área de trabalho está desbloqueada.";
+    if protocol::write_capture_error(stream, message).is_ok() {
+        let _ = protocol::read_ack(stream, 0);
+    }
+    error
 }
 
 struct Samples {

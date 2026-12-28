@@ -41,4 +41,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ONEDESK_TAG: ${{ github.ref_name }}
-        run: gh release create "$env:ONEDESK_TAG" OneDesk.exe --verify-tag --generate-notes --latest
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'onedesk-velopack'
+          dotnet tool install vpk --version 1.2.161 --tool-path $tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = $env:ONEDESK_TAG.TrimStart('v')
+          ./scripts/package-windows.ps1 -Version $version -Vpk (Join-Path $tools 'vpk.exe')
+          $dist = "target/velopack/$version/release"
+          gh release create "$env:ONEDESK_TAG" OneDesk.exe "$dist/OneDesk-Setup.exe" `
+            "$dist/OneDesk.DougBadaro-$version-full.nupkg" "$dist/releases.win.json" --verify-tag --generate-notes --latest
+          exit $LASTEXITCODE
