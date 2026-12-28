@@ -10,7 +10,7 @@ O aplicativo instalado procura e baixa novas versões em segundo plano ao abrir.
 
 ## Testar no Android
 
-O [APK do OneDesk](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para tablets e celulares ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite no aplicativo Android.
+O [APK do OneDesk](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para tablets e celulares ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite no aplicativo Android. Após a primeira conexão, o tablet guarda o convite protegido para **Reconectar ao PC salvo** e mostra se a sessão usa uma rota direta ou passa pelo relay.
 
 Ao abrir o OneDesk no Android, ele verifica se existe uma atualização no GitHub. Quando aparecer **Atualizar**, toque para baixar o APK e confirme a instalação na tela do Android. Na primeira atualização, o Android pode pedir permissão para instalar atualizações a partir do OneDesk.
 
@@ -26,9 +26,9 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem vai assistir. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar e salvar**.
 3. Nas próximas sessões, inicie o compartilhamento no transmissor e dê dois cliques no nome dele em **Computadores salvos** no visualizador.
 
-O transmissor precisa manter o compartilhamento ativo no painel. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
+No painel do transmissor, o compartilhamento continua ativo entre sessões, mesmo se o visualizador sair. Use **Encerrar sessão** no PC transmissor para interromper o compartilhamento. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
-A sessão é criptografada de ponta a ponta. O Iroh pode usar conexão direta ou os [relays públicos de teste](https://docs.iroh.computer/add-a-relay). Esses relays estão sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG com imagem de até 960 × 540 para reduzir a banda. Pelo terminal, as opções equivalentes são `OneDesk.exe host-online` e `OneDesk.exe view-online`.
+A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG com imagem de até 960 × 540 para reduzir a banda. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 
 ## Compartilhar na rede local
 

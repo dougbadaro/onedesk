@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::jlong;
+use jni::sys::{jboolean, jlong};
 use onedesk::internet::{Internet, InternetStream};
 use onedesk::protocol;
 use onedesk::session::Result;
@@ -15,18 +15,30 @@ type Close = Box<dyn FnOnce() + Send>;
 struct Session {
     stream: Mutex<InternetStream>,
     close: Mutex<Option<Close>>,
-    _internet: Internet,
+    internet: Internet,
+}
+
+impl Session {
+    fn interrupt(&self) {
+        if let Some(close) = self.close.lock().unwrap().take() {
+            close();
+        }
+    }
 }
 
 static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
 static SESSIONS: LazyLock<Mutex<HashMap<jlong, Arc<Session>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>) -> Result<jlong> {
+fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong> {
     let invite: String = env.get_string(invite)?.into();
     let invite = invite.parse()?;
-    let internet = Internet::bind(false)?;
-    let stream = internet.connect(&invite)?;
+    let internet = Internet::bind_viewer()?;
+    let stream = if saved {
+        internet.reconnect(&invite)?
+    } else {
+        internet.connect(&invite)?
+    };
     let close = Box::new(stream.closer());
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     SESSIONS.lock().unwrap().insert(
@@ -34,7 +46,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>) -> Result<jlong> {
         Arc::new(Session {
             stream: Mutex::new(stream),
             close: Mutex::new(Some(close)),
-            _internet: internet,
+            internet,
         }),
     );
     Ok(handle)
@@ -65,14 +77,20 @@ fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<
         .collect();
     let pixels = env.new_int_array(colors.len() as i32)?;
     env.set_int_array_region(&pixels, 0, &colors)?;
+    let route = match stream.is_direct() {
+        Some(true) => 1,
+        Some(false) => 2,
+        None => 0,
+    };
     env.call_method(
         screen,
         "drawFrame",
-        "([III)V",
+        "([IIII)V",
         &[
             JValue::Object(pixels.as_ref()),
             JValue::Int(frame.width as i32),
             JValue::Int(frame.height as i32),
+            JValue::Int(route),
         ],
     )?;
     protocol::write_ack(&mut *stream, frame.sequence)?;
@@ -90,8 +108,9 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_MainActivity_nativeOpen(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     invite: JString<'_>,
+    saved: jboolean,
 ) -> jlong {
-    open(&mut env, &invite).unwrap_or_else(|error| {
+    open(&mut env, &invite, saved != 0).unwrap_or_else(|error| {
         throw_io(&mut env, error.as_ref());
         0
     })
@@ -110,15 +129,26 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_MainActivity_nativeReceive(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_MainActivity_nativeInterrupt(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    let session = SESSIONS.lock().unwrap().get(&handle).cloned();
+    if let Some(session) = session {
+        session.interrupt();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_dougbadaro_onedesk_MainActivity_nativeClose(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) {
     let session = SESSIONS.lock().unwrap().remove(&handle);
-    if let Some(session) = session
-        && let Some(close) = session.close.lock().unwrap().take()
-    {
-        close();
+    if let Some(session) = session {
+        session.interrupt();
+        session.internet.close();
     }
 }

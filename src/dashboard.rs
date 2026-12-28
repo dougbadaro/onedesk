@@ -326,6 +326,9 @@ impl Dashboard {
                 EngineEvent::Viewing => self
                     .status
                     .set_text("O outro computador está visualizando sua tela."),
+                EngineEvent::Waiting => self
+                    .status
+                    .set_text("Visualizador desconectado. O compartilhamento continua ativo."),
                 EngineEvent::Remember(device) => {
                     self.status
                         .set_text("Conectado. A transmissão abriu em uma janela separada.");
@@ -542,6 +545,7 @@ fn font(family: &str, size: u32, weight: u32) -> Result<nwg::Font> {
 enum EngineEvent {
     Invite(String),
     Viewing,
+    Waiting,
     Connected,
     Remember(Option<Device>),
     Error(String),
@@ -636,8 +640,9 @@ fn read_engine(
         {
             let event = match line.as_str() {
                 "Visualizador autorizado." => EngineEvent::Viewing,
+                "Aguardando nova conexão." => EngineEvent::Waiting,
                 "Tela conectada." => EngineEvent::Connected,
-                _ if line.starts_with("onedesk1|") => EngineEvent::Invite(line),
+                _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {
                     EngineEvent::Error(line.chars().take(250).collect())
                 }

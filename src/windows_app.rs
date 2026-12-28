@@ -149,7 +149,17 @@ fn dashboard_host() -> Result<()> {
     watch_dashboard();
     let profile = crate::devices::Vault::open()?.profile()?;
     let connection = Internet::bind_saved_host(&profile.key)?;
-    share_online(connection, &profile.code)
+    println!("{}", connection.invite_with_direct(&profile.code)?);
+    connection.serve(&profile.code, |stream| {
+        println!("Visualizador autorizado.");
+        match share_session(stream, true) {
+            ShareEnd::Capture(error) => Err(error.into()),
+            ShareEnd::Connection(_) => {
+                println!("Aguardando nova conexão.");
+                Ok(())
+            }
+        }
+    })
 }
 
 fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
@@ -183,7 +193,9 @@ fn view_online(saved_route: bool) -> Result<()> {
         connection.connect(&invitation)?
     };
     let close = stream.closer();
-    display(stream, close)
+    let result = display(stream, close);
+    connection.close();
+    result
 }
 
 fn watch_dashboard() {
@@ -226,9 +238,34 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
     share(stream, false)
 }
 
-fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
-    let mut capture =
-        DesktopCapture::new().map_err(|error| report_capture_failure(&mut stream, error))?;
+enum ShareEnd {
+    Capture(io::Error),
+    Connection(io::Error),
+}
+
+fn share(stream: impl Read + Write, internet: bool) -> Result<()> {
+    match share_session(stream, internet) {
+        ShareEnd::Connection(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            println!("Visualizador desconectado. Compartilhamento encerrado.");
+            Ok(())
+        }
+        ShareEnd::Capture(error) | ShareEnd::Connection(error) => Err(error.into()),
+    }
+}
+
+fn share_session(mut stream: impl Read + Write, internet: bool) -> ShareEnd {
+    let mut capture = match DesktopCapture::new() {
+        Ok(capture) => capture,
+        Err(error) => return ShareEnd::Capture(report_capture_failure(&mut stream, error)),
+    };
     let mut sequence = 1u32;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
@@ -254,7 +291,7 @@ fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
                     )
                 };
                 if let Err(error) = sent.and_then(|()| protocol::read_ack(&mut stream, sequence)) {
-                    break Err(error);
+                    break ShareEnd::Connection(error);
                 }
                 samples.push(captured.elapsed());
                 last_send = Instant::now();
@@ -263,30 +300,16 @@ fn share(mut stream: impl Read + Write, internet: bool) -> Result<()> {
             Ok(None) => {
                 if last_send.elapsed() >= Duration::from_secs(1) {
                     if let Err(error) = protocol::write_heartbeat(&mut stream) {
-                        break Err(error);
+                        break ShareEnd::Connection(error);
                     }
                     last_send = Instant::now();
                 }
             }
-            Err(error) => break Err(report_capture_failure(&mut stream, error)),
+            Err(error) => break ShareEnd::Capture(report_capture_failure(&mut stream, error)),
         }
     };
     samples.report();
-    match result {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-            ) =>
-        {
-            println!("Visualizador desconectado. Compartilhamento encerrado.");
-            Ok(())
-        }
-        other => other.map_err(Into::into),
-    }
+    result
 }
 
 fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {

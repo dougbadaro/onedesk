@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use crate::session::{self, CODE_LEN, Result};
 
 const ALPN: &[u8] = b"onedesk/internet/1";
 const INVITE_PREFIX: &str = "onedesk1";
+const DIRECT_INVITE_PREFIX: &str = "onedesk2";
+const MAX_DIRECT_ADDRESSES: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -22,6 +25,13 @@ pub struct Invitation {
 }
 
 impl Invitation {
+    pub fn recognizes(input: &str) -> bool {
+        matches!(
+            input.split_once('|'),
+            Some((INVITE_PREFIX | DIRECT_INVITE_PREFIX, _))
+        )
+    }
+
     pub fn endpoint_id(&self) -> EndpointId {
         self.address.id
     }
@@ -46,29 +56,53 @@ impl FromStr for Invitation {
             .filter(|character| !character.is_whitespace())
             .collect();
         let mut fields = canonical.split('|');
-        if fields.next() != Some(INVITE_PREFIX) {
-            return Err(bad());
-        }
+        let with_direct = match fields.next() {
+            Some(INVITE_PREFIX) => false,
+            Some(DIRECT_INVITE_PREFIX) => true,
+            _ => return Err(bad()),
+        };
         let id = fields.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
         let relay: RelayUrl = fields.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
         if RelayMode::Default.relay_map().get(&relay).is_none() {
             return Err(bad());
         }
         let secret = fields.next().ok_or_else(bad)?;
-        if fields.next().is_some()
-            || secret.len() != CODE_LEN * 2
-            || !secret.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        if secret.len() != CODE_LEN * 2 || !secret.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        let mut address = EndpointAddr::new(id).with_relay_url(relay);
+        if with_direct {
+            let direct = fields.next().ok_or_else(bad)?;
+            for (index, item) in direct.split(',').enumerate() {
+                let socket: SocketAddr = item.parse().map_err(|_| bad())?;
+                if index >= MAX_DIRECT_ADDRESSES || !is_candidate(socket) {
+                    return Err(bad());
+                }
+                address = address.with_ip_addr(socket);
+            }
+        }
+        if fields.next().is_some() {
             return Err(bad());
         }
         let mut code = [0; CODE_LEN];
         for (index, byte) in code.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&secret[index * 2..index * 2 + 2], 16).map_err(|_| bad())?;
         }
-        Ok(Self {
-            address: EndpointAddr::new(id).with_relay_url(relay),
-            code,
-        })
+        Ok(Self { address, code })
+    }
+}
+
+fn is_candidate(addr: SocketAddr) -> bool {
+    if addr.port() == 0
+        || addr.ip().is_unspecified()
+        || addr.ip().is_multicast()
+        || addr.ip().is_loopback()
+    {
+        return false;
+    }
+    match addr.ip() {
+        IpAddr::V4(ip) => !ip.is_broadcast() && !ip.is_link_local(),
+        IpAddr::V6(ip) => !ip.is_unicast_link_local(),
     }
 }
 
@@ -78,6 +112,10 @@ pub struct Internet {
 }
 
 impl Internet {
+    pub fn close(&self) {
+        self.runtime.block_on(self.endpoint.close());
+    }
+
     pub fn bind(relay_only: bool) -> Result<Self> {
         let mut builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Default);
         if relay_only {
@@ -132,6 +170,41 @@ impl Internet {
             "{INVITE_PREFIX}|{}|{relay}|{secret}",
             self.endpoint.id()
         ))
+    }
+
+    pub fn invite_with_direct(&self, code: &[u8; CODE_LEN]) -> Result<String> {
+        let invitation = self.invite(code)?;
+        let direct: Vec<_> = self
+            .endpoint
+            .addr()
+            .ip_addrs()
+            .copied()
+            .filter(|addr| is_candidate(*addr))
+            .take(MAX_DIRECT_ADDRESSES)
+            .map(|addr| addr.to_string())
+            .collect();
+        if direct.is_empty() {
+            return Ok(invitation);
+        }
+        Ok(format!(
+            "{DIRECT_INVITE_PREFIX}{}|{}",
+            &invitation[INVITE_PREFIX.len()..],
+            direct.join(",")
+        ))
+    }
+
+    pub fn serve(
+        &self,
+        code: &[u8; CODE_LEN],
+        mut view: impl FnMut(InternetStream) -> Result<()>,
+    ) -> Result<()> {
+        loop {
+            let stream = self.accept(code)?;
+            let close = stream.closer();
+            let result = view(stream);
+            close();
+            result?;
+        }
     }
 
     pub fn accept(&self, code: &[u8; CODE_LEN]) -> Result<InternetStream> {
@@ -221,6 +294,14 @@ pub struct InternetStream {
 }
 
 impl InternetStream {
+    pub fn is_direct(&self) -> Option<bool> {
+        self.connection
+            .paths()
+            .iter()
+            .find(|path| path.is_selected())
+            .map(|path| path.is_ip())
+    }
+
     pub fn is_relay_only(&self) -> bool {
         let paths = self.connection.paths();
         paths.iter().any(|path| path.is_relay()) && paths.iter().all(|path| !path.is_ip())
@@ -264,6 +345,96 @@ impl Write for InternetStream {
 mod tests {
     use super::*;
     use crate::protocol;
+
+    #[test]
+    fn direct_invitation_adds_bounded_ip_paths_and_keeps_legacy_support() {
+        let id = SecretKey::from_bytes(&[17; 32]).public();
+        let relays = RelayMode::Default.relay_map();
+        let relays: Vec<_> = relays.urls();
+        let relay = relays.first().unwrap();
+        let code = "01".repeat(CODE_LEN);
+        let legacy = format!("onedesk1|{id}|{relay}|{code}");
+        assert!(Invitation::recognizes(&legacy));
+        assert_eq!(
+            legacy
+                .parse::<Invitation>()
+                .unwrap()
+                .address
+                .ip_addrs()
+                .count(),
+            0
+        );
+
+        let prefix = format!("onedesk2|{id}|{relay}|{code}");
+        let direct = format!("{prefix}|192.168.1.5:42201,[fd00::2]:42201");
+        assert!(Invitation::recognizes(&direct));
+        let invitation = direct.parse::<Invitation>().unwrap();
+        assert_eq!(invitation.endpoint_id(), id);
+        assert_eq!(invitation.address.ip_addrs().count(), 2);
+        for invalid in [
+            "",
+            "127.0.0.1:1",
+            "0.0.0.0:7",
+            "192.168.1.5:0",
+            "224.0.0.1:7",
+            "192.168.1.1:1,192.168.1.2:1,192.168.1.3:1,192.168.1.4:1,192.168.1.5:1",
+        ] {
+            assert!(format!("{prefix}|{invalid}").parse::<Invitation>().is_err());
+        }
+    }
+
+    #[test]
+    fn same_transmitter_accepts_two_consecutive_direct_sessions() {
+        let loopback = || {
+            Internet::bind_endpoint(
+                Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+            )
+            .unwrap()
+        };
+        let host = loopback();
+        let port = host
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .unwrap()
+            .port();
+        let code = [15; CODE_LEN];
+        let invitation = Invitation {
+            address: EndpointAddr::new(host.endpoint.id())
+                .with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port))),
+            code,
+        };
+        let (acknowledged, acks) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut visits = 0;
+            let stopped = host.serve(&code, |mut stream| {
+                visits += 1;
+                protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
+                protocol::read_ack(&mut stream, visits)?;
+                acknowledged.send(visits)?;
+                let disconnect = protocol::read_ack(&mut stream, visits + 1).unwrap_err();
+                assert_ne!(disconnect.kind(), io::ErrorKind::TimedOut);
+                if visits == 2 {
+                    return Err("teste concluído".into());
+                }
+                Ok(())
+            });
+            assert_eq!(stopped.unwrap_err().to_string(), "teste concluído");
+        });
+        for expected in 1..=2 {
+            let viewer = loopback();
+            let mut stream = viewer.connect(&invitation).unwrap();
+            let frame = protocol::wait_for_first_frame(&mut stream).unwrap();
+            assert_eq!(frame.sequence, expected);
+            assert_eq!(stream.is_direct(), Some(true));
+            protocol::write_ack(&mut stream, expected).unwrap();
+            assert_eq!(acks.recv_timeout(Duration::from_secs(3)).unwrap(), expected);
+            stream.closer()();
+            viewer.close();
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     #[ignore = "usa a descoberta e o relay público do Iroh, com imagem sintética"]
