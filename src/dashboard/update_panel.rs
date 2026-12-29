@@ -169,7 +169,7 @@ impl UpdatePanel {
                 let update = update.clone();
                 updates.download(update);
             }
-            State::Ready(asset) if !session_active => {
+            State::Ready(asset) => {
                 if updates::install(asset).is_ok() {
                     return true;
                 }
@@ -244,10 +244,10 @@ impl UpdatePanel {
             }
             State::Ready(asset) => {
                 version = &asset.Version;
-                let hint = if session_active {
-                    "Encerre a sessão para instalar."
-                } else if self.install_failed.get() {
+                let hint = if self.install_failed.get() {
                     "O instalador não abriu. Tente novamente."
+                } else if session_active {
+                    "A sessão será encerrada. Reconecte após o OneDesk reabrir."
                 } else {
                     "O OneDesk vai fechar e reabrir após instalar."
                 };
@@ -256,7 +256,7 @@ impl UpdatePanel {
                     "Atualização baixada",
                     hint,
                     "Instalar e reiniciar",
-                    !session_active,
+                    true,
                 )
             }
             State::Failed(message) => ("Atualizações", *message, "", "Tentar novamente", true),

@@ -45,6 +45,10 @@ pub fn run() -> Result<()> {
     dashboard.window.set_focus();
     dashboard.start_sharing();
     nwg::dispatch_thread_events();
+    // Velopack waits for this process to exit. Stop both engines before it
+    // replaces the executable, including when installation starts remotely.
+    dashboard.viewer.borrow_mut().take();
+    dashboard.host.borrow_mut().take();
     for handler in enter_handlers {
         nwg::unbind_raw_event_handler(&handler)?;
     }
@@ -253,8 +257,6 @@ impl Dashboard {
     fn event(&self, event: nwg::Event, handle: nwg::ControlHandle) {
         use nwg::Event as E;
         if event == E::OnWindowClose && handle == self.window.handle {
-            self.viewer.borrow_mut().take();
-            self.host.borrow_mut().take();
             nwg::stop_thread_dispatch();
         } else if event == E::OnNotice && handle == self.notice.handle {
             self.poll(SessionKind::Share);
