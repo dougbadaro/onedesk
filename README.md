@@ -8,11 +8,15 @@ Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet.
 
 O aplicativo instalado procura e baixa novas versões em segundo plano ao abrir. Quando o download termina, a atualização é aplicada na próxima abertura. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
 
-## Testar no Android
+## Testar no celular ou tablet
 
-O [APK do OneDesk](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para tablets e celulares ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite no aplicativo Android. Após a primeira conexão, o tablet guarda o convite protegido para **Reconectar ao PC salvo** e mostra se a sessão usa uma rota direta ou passa pelo relay.
+O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para aparelhos ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite completo no celular ou tablet. Depois do primeiro quadro, o aparelho guarda o convite protegido para **Reconectar**. O visualizador indica se a rota é direta ou passa por um relay.
 
-Ao abrir o OneDesk no Android, ele verifica se existe uma atualização no GitHub. Quando aparecer **Atualizar**, toque para baixar o APK e confirme a instalação na tela do Android. Na primeira atualização, o Android pode pedir permissão para instalar atualizações a partir do OneDesk.
+No Android, abra **Atualizações → Gerenciar atualizações**. Se houver uma versão nova, escolha **Baixar versão** e, quando o arquivo estiver verificado, **Instalar atualização**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
+
+O [workflow de iPhone e iPad](https://github.com/dougbadaro/onedesk/actions/workflows/ios-simulator.yml) gera um aplicativo para o simulador da Apple. A distribuição em dispositivos físicos precisa de assinatura Apple e de uma build no App Store Connect para o TestFlight.
+
+O Windows fica na raiz e o app React Native para Android, iPhone e iPad fica em [mobile/](mobile/). Os dois reaproveitam o protocolo Rust da raiz. A tela mobile passa a duas colunas em janelas largas e mantém os mesmos tamanhos de texto e botões.
 
 ## Compilar
 

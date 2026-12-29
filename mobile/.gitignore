@@ -1,0 +1,9 @@
+node_modules/
+Pods/
+**/.gradle/
+**/build/
+**/jniLibs/
+**/xcuserdata/
+*.xcworkspace
+*.xcode.env.local
+.kotlin/

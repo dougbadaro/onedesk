@@ -22,12 +22,20 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: ''
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
         with:
-          gradle-version: '8.13'
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Instalar e verificar o projeto mobile
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run typecheck
       - name: Compilar visualizador Android
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
           rustup target add aarch64-linux-android
           toolchain="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android26-clang"
@@ -36,9 +44,9 @@ jobs:
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cargo build --locked --release --target aarch64-linux-android -p onedesk-android
           install -Dm755 target/aarch64-linux-android/release/libonedesk_android.so \
-            android/app/src/main/jniLibs/arm64-v8a/libonedesk_android.so
+            mobile/android/app/src/main/jniLibs/arm64-v8a/libonedesk_android.so
           version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
-          gradle -p android --no-daemon "-PonedeskVersion=$version" :app:assembleRelease
+          bash mobile/android/gradlew -p mobile/android --no-daemon "-PonedeskVersion=$version" :app:assembleRelease
       - name: Assinar e verificar o APK
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -53,10 +61,10 @@ jobs:
           printf '%s' "$ONEDESK_ANDROID_KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$key"
           export ONEDESK_ANDROID_STORE_PASSWORD="${ONEDESK_ANDROID_STORE_PASSWORD//$'\r'/}"
           export ONEDESK_ANDROID_STORE_PASSWORD="${ONEDESK_ANDROID_STORE_PASSWORD//$'\n'/}"
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
           "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias onedesk \
             --ks-pass env:ONEDESK_ANDROID_STORE_PASSWORD \
-            --out OneDesk-Android.apk android/app/build/outputs/apk/release/app-release-unsigned.apk
+            --out OneDesk-Android.apk mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
           "$tools/apksigner" verify --verbose --print-certs OneDesk-Android.apk
           "$tools/zipalign" -c -P 16 4 OneDesk-Android.apk
           "$tools/aapt2" dump badging OneDesk-Android.apk | grep '^package:'
