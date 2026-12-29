@@ -6,11 +6,31 @@ use lz4_flex::block;
 const HEADER_LEN: usize = 16;
 const MAX_PIXELS: usize = 4096 * 2160;
 const JPEG_FLAG: u32 = 1 << 31;
-const INTERNET_WIDTH: u32 = 960;
-const INTERNET_HEIGHT: u32 = 540;
+const INTERNET_WIDTH: u32 = 1280;
+const INTERNET_HEIGHT: u32 = 720;
 const MAX_JPEG_BYTES: usize = 512 * 1024;
 const MAX_INTERNET_SOURCE_EDGE: u32 = 8192;
 const MAX_CAPTURE_ERROR: usize = 512;
+
+#[derive(Clone, Copy, Default)]
+pub enum VideoProfile {
+    #[default]
+    Legacy,
+    Fast,
+    Balanced,
+    Sharp,
+}
+
+impl VideoProfile {
+    fn settings(self) -> (usize, usize, u8) {
+        match self {
+            Self::Legacy => (960, 540, 65),
+            Self::Fast => (640, 360, 68),
+            Self::Balanced => (960, 540, 78),
+            Self::Sharp => (1280, 720, 82),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Frame {
@@ -60,6 +80,19 @@ pub fn write_internet_frame(
     height: u32,
     bgra: &[u8],
 ) -> io::Result<()> {
+    write_internet_frame_timed(writer, sequence, width, height, bgra, VideoProfile::Legacy)
+        .map(|_| ())
+}
+
+pub fn write_internet_frame_timed(
+    writer: &mut impl Write,
+    sequence: u32,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    profile: VideoProfile,
+) -> io::Result<Duration> {
+    let start = Instant::now();
     if sequence == 0
         || width > MAX_INTERNET_SOURCE_EDGE
         || height > MAX_INTERNET_SOURCE_EDGE
@@ -68,41 +101,64 @@ pub fn write_internet_frame(
         return Err(invalid("Sequência ou dimensões do quadro inválidas"));
     }
     let (width, height) = (width as usize, height as usize);
-    let fitted_width = width.min(INTERNET_WIDTH as usize);
-    let fitted_height = height.min(INTERNET_HEIGHT as usize);
+    let (max_width, max_height, quality) = profile.settings();
+    let fitted_width = width.min(max_width);
+    let fitted_height = height.min(max_height);
     let (out_w, out_h) = if fitted_width * height < fitted_height * width {
         (fitted_width, (height * fitted_width / width).max(1))
     } else {
         ((width * fitted_height / height).max(1), fitted_height)
     };
-    let mut rgb = Vec::with_capacity(out_w * out_h * 3);
-    for y in 0..out_h {
-        let row = y * height / out_h * width;
-        for x in 0..out_w {
-            let offset = (row + x * width / out_w) * 4;
-            rgb.extend_from_slice(&[bgra[offset + 2], bgra[offset + 1], bgra[offset]]);
+    let mut resized = Vec::new();
+    let input = if (width, height) == (out_w, out_h) {
+        bgra
+    } else {
+        let columns: Vec<_> = (0..out_w).map(|x| x * width / out_w * 4).collect();
+        resized.reserve_exact(out_w * out_h * 4);
+        for y in 0..out_h {
+            let start = y * height / out_h * width * 4;
+            let row = &bgra[start..start + width * 4];
+            for &column in &columns {
+                resized.extend_from_slice(&row[column..column + 4]);
+            }
         }
-    }
-    let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, 65)
+        resized.as_slice()
+    };
+    // Reserve the existing wire header so QUIC receives the header and JPEG in one write.
+    let mut jpeg = vec![0; HEADER_LEN];
+    jpeg_encoder::Encoder::new(&mut jpeg, quality)
         .encode(
-            &rgb,
+            input,
             out_w as u16,
             out_h as u16,
-            jpeg_encoder::ColorType::Rgb,
+            jpeg_encoder::ColorType::Bgra,
         )
         .map_err(io::Error::other)?;
-    if jpeg.len() > MAX_JPEG_BYTES {
+    if jpeg.len() - HEADER_LEN > MAX_JPEG_BYTES {
+        jpeg.truncate(HEADER_LEN);
+        jpeg_encoder::Encoder::new(&mut jpeg, 62)
+            .encode(
+                input,
+                out_w as u16,
+                out_h as u16,
+                jpeg_encoder::ColorType::Bgra,
+            )
+            .map_err(io::Error::other)?;
+    }
+    let length = jpeg.len() - HEADER_LEN;
+    if length > MAX_JPEG_BYTES {
         return Err(invalid("Quadro JPEG excede o limite de tamanho"));
     }
-    write_payload(
-        writer,
+    jpeg[..HEADER_LEN].copy_from_slice(&payload_header(
         sequence,
         out_w as u32,
         out_h as u32,
-        JPEG_FLAG,
-        &jpeg,
-    )
+        JPEG_FLAG | length as u32,
+    ));
+    let preparation = start.elapsed();
+    writer.write_all(&jpeg)?;
+    writer.flush()?;
+    Ok(preparation)
 }
 
 fn write_payload(
@@ -113,14 +169,19 @@ fn write_payload(
     flags: u32,
     payload: &[u8],
 ) -> io::Result<()> {
-    let mut header = [0; HEADER_LEN];
-    let fields = [sequence, width, height, flags | payload.len() as u32];
-    for (slot, field) in header.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
-        *slot = field.to_be_bytes();
-    }
+    let header = payload_header(sequence, width, height, flags | payload.len() as u32);
     writer.write_all(&header)?;
     writer.write_all(payload)?;
     writer.flush()
+}
+
+fn payload_header(sequence: u32, width: u32, height: u32, length: u32) -> [u8; HEADER_LEN] {
+    let mut header = [0; HEADER_LEN];
+    let fields = [sequence, width, height, length];
+    for (slot, field) in header.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+        *slot = field.to_be_bytes();
+    }
+    header
 }
 
 pub fn write_heartbeat(writer: &mut impl Write) -> io::Result<()> {

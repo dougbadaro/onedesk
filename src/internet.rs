@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Handle, Runtime};
 use tokio::time::timeout;
 
-use crate::session::{self, CODE_LEN, Result};
+use crate::{
+    protocol::VideoProfile,
+    session::{self, CODE_LEN, Result},
+};
 
 const ALPN: &[u8] = b"onedesk/internet/1";
 const INVITE_PREFIX: &str = "onedesk1";
@@ -20,6 +24,8 @@ const MAX_DIRECT_ADDRESSES: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
 const LATENCY_TAG: &[u8; 6] = b"odlat1";
+const LATENCY_DETAILS_TAG: &[u8; 6] = b"odlat2";
+const PROFILE_TAG: &[u8; 6] = b"odvid1";
 
 pub struct Invitation {
     address: EndpointAddr,
@@ -296,18 +302,54 @@ pub struct InternetStream {
 }
 
 impl InternetStream {
-    pub fn latency_sender(&self) -> impl Fn(u32, Duration) + use<> {
+    pub fn profile_sender(&self) -> impl Fn(u8) + Send + Sync + use<> {
         let connection = self.connection.clone();
-        move |sequence, elapsed| {
-            let Ok(micros) = u32::try_from(elapsed.as_micros()) else {
-                return;
-            };
+        move |profile| {
+            let mut packet = PROFILE_TAG.to_vec();
+            packet.push(profile);
+            let _ = connection.send_datagram(packet.into());
+        }
+    }
+
+    pub fn watch_profile(&self) -> VideoPreference {
+        let connection = self.connection.clone();
+        let preference = VideoPreference::default();
+        let output = preference.0.clone();
+        self.runtime.spawn(async move {
+            while let Ok(packet) = connection.read_datagram().await {
+                if let Some([profile @ 1..=3]) = packet.strip_prefix(PROFILE_TAG) {
+                    output.store(*profile, Ordering::Relaxed);
+                }
+            }
+        });
+        preference
+    }
+
+    pub fn latency_sender(&self) -> impl Fn(u32, FrameLatency) + use<> {
+        let connection = self.connection.clone();
+        move |sequence, sample| {
+            let micros = |elapsed: Duration| u32::try_from(elapsed.as_micros()).unwrap_or(u32::MAX);
             let mut packet = [0; 14];
             packet[..6].copy_from_slice(LATENCY_TAG);
             packet[6..10].copy_from_slice(&sequence.to_be_bytes());
-            packet[10..].copy_from_slice(&micros.to_be_bytes());
+            packet[10..].copy_from_slice(&micros(sample.median).to_be_bytes());
             // A stale or dropped measurement must never block the video stream.
             let _ = connection.send_datagram(packet.to_vec().into());
+            let rtt = connection
+                .paths()
+                .iter()
+                .find(|path| path.is_selected())
+                .map_or(u32::MAX, |path| micros(path.rtt()));
+            let mut details = LATENCY_DETAILS_TAG.to_vec();
+            for value in [
+                sequence,
+                micros(sample.mean),
+                micros(sample.preparation),
+                rtt,
+            ] {
+                details.extend_from_slice(&value.to_be_bytes());
+            }
+            let _ = connection.send_datagram(details.into());
         }
     }
 
@@ -316,19 +358,18 @@ impl InternetStream {
         let latest = Latency::default();
         let output = latest.0.clone();
         self.runtime.spawn(async move {
-            let mut previous = None;
             while let Ok(packet) = connection.read_datagram().await {
-                let [tag @ .., a, b, c, d, e, f, g, h] = packet.as_ref() else {
+                let Some((sequence, reading)) = parse_latency(&packet) else {
                     continue;
                 };
-                let sequence = u32::from_be_bytes([*a, *b, *c, *d]);
-                let delta = previous.map_or(1, |previous| sequence.wrapping_sub(previous));
-                if tag != LATENCY_TAG || sequence == 0 || !(1..(1 << 31)).contains(&delta) {
-                    continue;
+                let mut latest = output.lock().unwrap();
+                if let Some((_, previous, previous_reading)) = *latest {
+                    let delta = sequence.wrapping_sub(previous);
+                    if delta >= (1 << 31) || (delta == 0 && previous_reading.is_mean) {
+                        continue;
+                    }
                 }
-                previous = Some(sequence);
-                let micros = u32::from_be_bytes([*e, *f, *g, *h]);
-                *output.lock().unwrap() = Some((Instant::now(), micros));
+                *latest = Some((Instant::now(), sequence, reading));
             }
         });
         latest
@@ -354,16 +395,78 @@ impl InternetStream {
 }
 
 #[derive(Default)]
-pub struct Latency(Arc<Mutex<Option<(Instant, u32)>>>);
+pub struct VideoPreference(Arc<AtomicU8>);
+
+impl VideoPreference {
+    pub fn get(&self) -> VideoProfile {
+        match self.0.load(Ordering::Relaxed) {
+            1 => VideoProfile::Fast,
+            2 => VideoProfile::Balanced,
+            3 => VideoProfile::Sharp,
+            _ => VideoProfile::Legacy,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FrameLatency {
+    pub median: Duration,
+    pub mean: Duration,
+    pub preparation: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub struct LatencyReading {
+    pub millis: u32,
+    pub is_mean: bool,
+    pub preparation_millis: Option<u32>,
+    pub rtt_millis: Option<u32>,
+}
+
+type RecentReading = Option<(Instant, u32, LatencyReading)>;
+
+#[derive(Default)]
+pub struct Latency(Arc<Mutex<RecentReading>>);
 
 impl Latency {
     pub fn millis(&self) -> Option<u32> {
+        self.reading().map(|reading| reading.millis)
+    }
+
+    pub fn reading(&self) -> Option<LatencyReading> {
         self.0
             .lock()
             .unwrap()
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(10))
-            .map(|(_, micros)| micros.div_ceil(1000))
+            .filter(|(at, _, _)| at.elapsed() < Duration::from_secs(10))
+            .map(|(_, _, reading)| reading)
     }
+}
+
+fn parse_latency(packet: &[u8]) -> Option<(u32, LatencyReading)> {
+    let (tag, payload) = packet.split_at_checked(6)?;
+    let (sequence, millis, preparation_millis, rtt_millis) = match (tag, payload.as_chunks::<4>()) {
+        (tag, ([sequence, total], [])) if tag == LATENCY_TAG => (sequence, total, None, None),
+        (tag, ([sequence, total, preparation, rtt], [])) if tag == LATENCY_DETAILS_TAG => {
+            let rtt = u32::from_be_bytes(*rtt);
+            (
+                sequence,
+                total,
+                Some(u32::from_be_bytes(*preparation).div_ceil(1000)),
+                (rtt != u32::MAX).then(|| rtt.div_ceil(1000)),
+            )
+        }
+        _ => return None,
+    };
+    let sequence = u32::from_be_bytes(*sequence);
+    (sequence != 0).then_some((
+        sequence,
+        LatencyReading {
+            millis: u32::from_be_bytes(*millis).div_ceil(1000),
+            is_mean: preparation_millis.is_some(),
+            preparation_millis,
+            rtt_millis,
+        },
+    ))
 }
 
 impl Read for InternetStream {
@@ -463,9 +566,25 @@ mod tests {
             let mut visits = 0;
             let stopped = host.serve(&code, |mut stream| {
                 visits += 1;
+                if visits == 1 {
+                    let profile = stream.watch_profile();
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while matches!(profile.get(), VideoProfile::Legacy) && Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    assert!(matches!(profile.get(), VideoProfile::Sharp));
+                }
                 protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 protocol::read_ack(&mut stream, visits)?;
-                stream.latency_sender()(visits, Duration::from_micros(26_200));
+                stream.latency_sender()(
+                    visits,
+                    FrameLatency {
+                        median: Duration::from_micros(26_200),
+                        mean: Duration::from_micros(28_200),
+                        preparation: Duration::from_millis(4),
+                    },
+                );
                 acknowledged.send(visits)?;
                 let disconnect = protocol::read_ack(&mut stream, visits + 1).unwrap_err();
                 assert_ne!(disconnect.kind(), io::ErrorKind::TimedOut);
@@ -480,6 +599,9 @@ mod tests {
             let viewer = loopback();
             let mut stream = viewer.connect(&invitation).unwrap();
             let latency = (expected == 1).then(|| stream.watch_latency());
+            if expected == 1 {
+                stream.profile_sender()(3);
+            }
             let frame = protocol::wait_for_first_frame(&mut stream).unwrap();
             assert_eq!(frame.sequence, expected);
             assert_eq!(stream.is_direct(), Some(true));
@@ -487,10 +609,15 @@ mod tests {
             assert_eq!(acks.recv_timeout(Duration::from_secs(3)).unwrap(), expected);
             if let Some(latency) = latency {
                 let deadline = Instant::now() + Duration::from_secs(3);
-                while latency.millis().is_none() && Instant::now() < deadline {
+                while !latency.reading().is_some_and(|reading| reading.is_mean)
+                    && Instant::now() < deadline
+                {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                assert_eq!(latency.millis(), Some(27));
+                let reading = latency.reading().unwrap();
+                assert!(reading.is_mean);
+                assert_eq!(reading.millis, 29);
+                assert_eq!(reading.preparation_millis, Some(4));
             }
             stream.closer()();
             viewer.close();

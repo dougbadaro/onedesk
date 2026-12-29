@@ -32,7 +32,7 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 
 No painel do transmissor, o compartilhamento continua ativo entre sessões, mesmo se o visualizador sair. Use **Encerrar sessão** no PC transmissor para interromper o compartilhamento. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
-A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG com imagem de até 960 × 540 para reduzir a banda. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
+A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, toque no indicador de latência e abra **Qualidade** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 
 ## Compartilhar na rede local
 
@@ -53,7 +53,7 @@ Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único 
 
 ## Medir a latência
 
-Em sessões por convite, o visualizador Android ou Windows mostra em milissegundos o tempo entre a captura e a confirmação recebida pelo PC transmissor. A medição usa a mediana dos quadros recentes e aparece quando os dois aparelhos têm suporte ao indicador.
+Em sessões por convite, o visualizador Android ou Windows mostra em milissegundos o tempo entre a captura e a confirmação recebida pelo PC transmissor. O indicador mostra a média dos quadros recentes. No Android, toque no número para ver também o tempo de preparação da imagem e a estimativa de ida e volta da rede.
 
 O transmissor imprime p50 e p95 em janelas de cerca de dois segundos de atividade. A amostra começa quando o DXGI entrega o quadro e termina quando o transmissor recebe a confirmação do visualizador, emitida depois de submeter o quadro à janela. Ela inclui compressão, envio, descompressão, submissão e o retorno da confirmação. A leitura não inclui a espera pela captura nem o tempo de atualização física do monitor. Com a tela parada, a captura pode deixar de produzir quadros e não haverá novas amostras.
 

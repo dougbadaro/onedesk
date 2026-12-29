@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minifb::{Key, ScaleMode, Window, WindowOptions};
-use onedesk::internet::{Internet, Latency};
+use onedesk::internet::{FrameLatency, Internet, Latency, VideoPreference};
 use onedesk::protocol::{self, Frame};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
@@ -153,7 +153,8 @@ fn dashboard_host() -> Result<()> {
     connection.serve(&profile.code, |stream| {
         println!("Visualizador autorizado.");
         let latency = stream.latency_sender();
-        match share_session(stream, true, latency) {
+        let profile = stream.watch_profile();
+        match share_session(stream, true, latency, profile) {
             ShareEnd::Capture(error) => Err(error.into()),
             ShareEnd::Connection(_) => {
                 println!("Aguardando nova conexão.");
@@ -172,7 +173,8 @@ fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
     let stream = connection.accept(code)?;
     println!("Visualizador autorizado.");
     let latency = stream.latency_sender();
-    share(stream, true, latency)
+    let profile = stream.watch_profile();
+    share(stream, true, latency, profile)
 }
 
 fn view_online(saved_route: bool) -> Result<()> {
@@ -238,7 +240,7 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         }
     };
     drop(listener);
-    share(stream, false, |_, _| {})
+    share(stream, false, |_, _| {}, VideoPreference::default())
 }
 
 enum ShareEnd {
@@ -249,9 +251,10 @@ enum ShareEnd {
 fn share(
     stream: impl Read + Write,
     internet: bool,
-    latency: impl FnMut(u32, Duration),
+    latency: impl FnMut(u32, FrameLatency),
+    profile: VideoPreference,
 ) -> Result<()> {
-    match share_session(stream, internet, latency) {
+    match share_session(stream, internet, latency, profile) {
         ShareEnd::Connection(error)
             if matches!(
                 error.kind(),
@@ -271,7 +274,8 @@ fn share(
 fn share_session(
     mut stream: impl Read + Write,
     internet: bool,
-    mut latency: impl FnMut(u32, Duration),
+    mut latency: impl FnMut(u32, FrameLatency),
+    profile: VideoPreference,
 ) -> ShareEnd {
     let mut capture = match DesktopCapture::new() {
         Ok(capture) => capture,
@@ -286,12 +290,13 @@ fn share_session(
             Ok(Some(frame)) => {
                 let captured = Instant::now();
                 let sent = if internet {
-                    protocol::write_internet_frame(
+                    protocol::write_internet_frame_timed(
                         &mut stream,
                         sequence,
                         frame.width,
                         frame.height,
                         &frame.pixels,
+                        profile.get(),
                     )
                 } else {
                     protocol::write_frame(
@@ -301,15 +306,26 @@ fn share_session(
                         frame.height,
                         &frame.pixels,
                     )
+                    .map(|()| Duration::ZERO)
                 };
-                if let Err(error) = sent.and_then(|()| protocol::read_ack(&mut stream, sequence)) {
-                    break ShareEnd::Connection(error);
-                }
+                let preparation = match sent.and_then(|preparation| {
+                    protocol::read_ack(&mut stream, sequence).map(|()| preparation)
+                }) {
+                    Ok(preparation) => preparation,
+                    Err(error) => break ShareEnd::Connection(error),
+                };
                 let elapsed = captured.elapsed();
-                if let Some(median) = samples.push(elapsed) {
-                    latency(sequence, median);
+                if let Some(report) = samples.push(elapsed, preparation) {
+                    latency(sequence, report);
                 } else if first {
-                    latency(sequence, elapsed);
+                    latency(
+                        sequence,
+                        FrameLatency {
+                            median: elapsed,
+                            mean: elapsed,
+                            preparation,
+                        },
+                    );
                 }
                 first = false;
                 last_send = Instant::now();
@@ -469,6 +485,7 @@ fn report_capture_failure(stream: &mut (impl Read + Write), error: io::Error) ->
 struct Samples {
     started: Instant,
     durations: Vec<Duration>,
+    preparation: Duration,
 }
 
 impl Samples {
@@ -476,11 +493,13 @@ impl Samples {
         Self {
             started: Instant::now(),
             durations: Vec::new(),
+            preparation: Duration::ZERO,
         }
     }
 
-    fn push(&mut self, sample: Duration) -> Option<Duration> {
+    fn push(&mut self, sample: Duration, preparation: Duration) -> Option<FrameLatency> {
         self.durations.push(sample);
+        self.preparation += preparation;
         if self.started.elapsed() >= Duration::from_secs(2) {
             self.report()
         } else {
@@ -488,7 +507,7 @@ impl Samples {
         }
     }
 
-    fn report(&mut self) -> Option<Duration> {
+    fn report(&mut self) -> Option<FrameLatency> {
         let count = self.durations.len();
         if count == 0 {
             return None;
@@ -496,13 +515,20 @@ impl Samples {
         self.durations.sort_unstable();
         let p50 = self.durations[(count * 50).div_ceil(100) - 1];
         let p95 = self.durations[(count * 95).div_ceil(100) - 1];
+        let mean = self.durations.iter().copied().sum::<Duration>() / count as u32;
+        let preparation = self.preparation / count as u32;
         println!(
             "Captura→ACK | {count} quadros | p50 {:.1} ms | p95 {:.1} ms",
             p50.as_secs_f64() * 1000.0,
             p95.as_secs_f64() * 1000.0
         );
         self.durations.clear();
+        self.preparation = Duration::ZERO;
         self.started = Instant::now();
-        Some(p50)
+        Some(FrameLatency {
+            median: p50,
+            mean,
+            preparation,
+        })
     }
 }

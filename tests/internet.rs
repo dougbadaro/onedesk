@@ -48,6 +48,19 @@ fn jpeg_frame_is_small_and_keeps_dimensions_and_colors() {
 
     packet[4..8].copy_from_slice(&2u32.to_be_bytes());
     assert!(protocol::read_frame(&mut packet.as_slice()).is_err());
+
+    for (profile, dimensions) in [
+        (protocol::VideoProfile::Fast, (640, 360)),
+        (protocol::VideoProfile::Balanced, (960, 540)),
+        (protocol::VideoProfile::Sharp, (1280, 720)),
+    ] {
+        packet.clear();
+        protocol::write_internet_frame_timed(&mut packet, 8, 1920, 1080, &input, profile).unwrap();
+        let frame = protocol::read_frame(&mut packet.as_slice())
+            .unwrap()
+            .unwrap();
+        assert_eq!((frame.width, frame.height), dimensions);
+    }
 }
 
 #[test]

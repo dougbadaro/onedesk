@@ -4,19 +4,21 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JObject, JString, JValue};
+use jni::objects::{JClass, JIntArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jlong};
 use onedesk::internet::{Internet, InternetStream, Latency};
 use onedesk::protocol;
 use onedesk::session::Result;
 
 type Close = Box<dyn FnOnce() + Send>;
+type SendProfile = Box<dyn Fn(u8) + Send + Sync>;
 
 struct Session {
     stream: Mutex<InternetStream>,
     close: Mutex<Option<Close>>,
     internet: Internet,
     latency: Latency,
+    send_profile: SendProfile,
 }
 
 impl Session {
@@ -42,6 +44,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
     };
     let close = Box::new(stream.closer());
     let latency = stream.watch_latency();
+    let send_profile = Box::new(stream.profile_sender());
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     SESSIONS.lock().unwrap().insert(
         handle,
@@ -50,6 +53,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
             close: Mutex::new(Some(close)),
             internet,
             latency,
+            send_profile,
         }),
     );
     Ok(handle)
@@ -133,14 +137,40 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeReceive
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeLatency(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    output: JIntArray<'_>,
+) -> jboolean {
+    let session = SESSIONS.lock().unwrap().get(&handle).cloned();
+    let Some(reading) = session.and_then(|session| session.latency.reading()) else {
+        return 0;
+    };
+    let values = [
+        reading.millis as i32,
+        reading.preparation_millis.map_or(-1, |value| value as i32),
+        reading.rtt_millis.map_or(-1, |value| value as i32),
+    ];
+    match env.set_int_array_region(&output, 0, &values) {
+        Ok(()) => 1,
+        Err(error) => {
+            throw_io(&mut env, &error);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeProfile(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
-) -> i32 {
+    profile: i32,
+) {
     let session = SESSIONS.lock().unwrap().get(&handle).cloned();
-    session
-        .and_then(|session| session.latency.millis())
-        .map_or(-1, |millis| millis as i32)
+    if let Some(session) = session.filter(|_| (1..=3).contains(&profile)) {
+        (session.send_profile)(profile as u8);
+    }
 }
 
 #[unsafe(no_mangle)]
