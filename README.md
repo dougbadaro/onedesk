@@ -27,7 +27,7 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 ## Compartilhar pela internet
 
 1. Abra o OneDesk em ambos os PCs. O painel fica disponível para receber conexões assim que preparar o convite.
-2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem pode controlar este PC. Cole-o na barra superior do outro PC ou clique em **Colar e conectar**. A transmissão aparece na aba **Sessão** da mesma janela.
+2. No primeiro pareamento, clique em **Convidar** e compartilhe o convite em particular com quem pode controlar este PC. Cole-o na barra superior do outro PC ou clique em **Colar e conectar**. A transmissão aparece na aba **Sessão** da mesma janela.
 3. O OneDesk salva o computador após receber a primeira imagem. Para reconectar, abra **Início** e dê dois cliques no nome dele em **Computadores**. O painel permite voltar ao início com uma sessão aberta.
 
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, feche o OneDesk. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.

@@ -80,6 +80,10 @@ struct Dashboard {
     window: nwg::Window,
     list: nwg::ListView,
     viewport: nwg::Frame,
+    minimize: nwg::Button,
+    maximize: nwg::Button,
+    close: nwg::Button,
+    cards: [nwg::Button; 5],
     home_tab: nwg::Button,
     session_tab: nwg::Button,
     session_page: Rc<Cell<bool>>,
@@ -113,7 +117,7 @@ struct Dashboard {
     notice: nwg::Notice,
     _chrome_labels: Vec<nwg::Label>,
     home_labels: Vec<nwg::Label>,
-    _fonts: [nwg::Font; 4],
+    _fonts: [nwg::Font; 6],
     vault: Vault,
     devices: RefCell<Vec<Device>>,
     outgoing: RefCell<Option<String>>,
@@ -132,18 +136,20 @@ impl Dashboard {
             .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 30, 700)?;
-        let section = font("Segoe UI", 21, 650)?;
-        let body = font("Segoe UI", 17, 400)?;
-        let strong = font("Segoe UI", 17, 600)?;
+        let heading = font("Segoe UI", 30, 400)?;
+        let section = font("Segoe UI", 20, 600)?;
+        let body = font("Segoe UI", 21, 400)?;
+        let strong = font("Segoe UI", 20, 400)?;
+        let address = font("Segoe UI", 61, 600)?;
+        let glyph = font("Segoe UI Symbol", 21, 400)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
         let mut theme = Theme::new(
-            icon(include_bytes!("../mobile/assets/encontro.png"), 40)?,
+            icon(include_bytes!("../assets/windows/onedesk.ico"), 40)?,
             library_surface.clone(),
             session_page.clone(),
         );
-        use ButtonTone::{Primary, Quiet, Secondary};
+        use ButtonTone::{Quiet, Secondary};
         use LabelTone::{Accent, FooterText, LocalMuted, LocalText, Text, ToolbarText};
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
@@ -151,24 +157,26 @@ impl Dashboard {
         let mut labels = vec![
             label("Este dispositivo", LocalTitle, &heading, LocalText)?,
             label(
-                "O convite dá acesso à tela, ao teclado e ao mouse.",
+                "Envie o convite em particular.",
                 LocalHint,
                 &body,
                 LocalMuted,
             )?,
         ];
-        let share_state = label("", ShareStateText, &strong, Accent)?;
-        let library_title = label("Computadores", LibraryTitle, &section, Text)?;
+        let share_state = label("", ShareStateText, &address, Accent)?;
+        let library_title = label("Sessões recentes", LibraryTitle, &section, Text)?;
         let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
         let empty_list = label("", Slot::Empty, &body, LocalMuted)?;
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
 
         // Win32 uses the preceding static label as the accessible name of each edit.
-        chrome_labels.push(label("Acesso remoto", InviteLabel, &strong, LocalMuted)?);
+        let address_label = label("Endereço remoto", InviteLabel, &strong, LocalMuted)?;
+        address_label.set_visible(false);
+        chrome_labels.push(address_label);
         let entered = input(
             &window,
             &mut theme,
-            "Cole o convite do outro PC",
+            "Digite o endereço remoto",
             Invite,
             512,
             &body,
@@ -178,7 +186,7 @@ impl Dashboard {
             &mut theme,
             "Colar e conectar",
             Paste,
-            &strong,
+            &glyph,
             Quiet,
         )?;
         labels.push(self::label(
@@ -191,22 +199,66 @@ impl Dashboard {
         )?);
         let name = input(&window, &mut theme, "Ex.: PC da loja", Name, 60, &body)?;
 
+        let minimize = button(&window, &mut theme, "Minimizar", Minimize, &glyph, Quiet)?;
+        let maximize = button(
+            &window,
+            &mut theme,
+            "Maximizar ou restaurar",
+            Maximize,
+            &glyph,
+            Quiet,
+        )?;
+        let close = button(
+            &window,
+            &mut theme,
+            "Fechar",
+            Close,
+            &glyph,
+            ButtonTone::Close,
+        )?;
+        let connect = button(&window, &mut theme, "Conectar", Connect, &glyph, Quiet)?;
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
-        let connect = button("Conectar", Connect, Primary)?;
-        let home_tab = button("Início", HomeTab, Secondary)?;
+        let home_tab = button("Nova sessão", HomeTab, Secondary)?;
         let session_tab = button("Sessão", SessionTab, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
-        let copy = button("Copiar convite", Copy, Primary)?;
-        let control = button("Alvo de teste", Control, Secondary)?;
+        let copy = button("Convidar", Copy, Secondary)?;
+        let control = button("Alvo", Control, Quiet)?;
         let reset = button("Revogar convites", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
-        let recent = button("Recentes", Recent, Quiet)?;
+        let recent = button("Sessões recentes", Recent, Quiet)?;
         let favorites = button("Favoritos", Favorites, Quiet)?;
         let grid = button("Grade", Grid, Quiet)?;
         let rows = button("Lista", Rows, Quiet)?;
         let favorite = button("Favoritar", Favorite, Quiet)?;
+        let cards = [
+            button(
+                "Como se conectar a um dispositivo remoto?",
+                Card(0),
+                ButtonTone::Card(0),
+            )?,
+            button(
+                "Convide alguém para acessar este dispositivo",
+                Card(1),
+                ButtonTone::Card(1),
+            )?,
+            button(
+                "Consulte as atualizações do OneDesk",
+                Card(2),
+                ButtonTone::Card(2),
+            )?,
+            button(
+                "Abra os relatórios de diagnóstico",
+                Card(3),
+                ButtonTone::Card(3),
+            )?,
+            button(
+                "Controle quem pode usar seus convites",
+                Card(4),
+                ButtonTone::Card(4),
+            )?,
+        ];
         let mut viewport = nwg::Frame::default();
         nwg::Frame::builder()
             .parent(&window)
@@ -255,6 +307,10 @@ impl Dashboard {
             copy,
             control,
             viewport,
+            minimize,
+            maximize,
+            close,
+            cards,
             home_tab,
             session_tab,
             session_page,
@@ -281,7 +337,7 @@ impl Dashboard {
             notice,
             _chrome_labels: chrome_labels,
             home_labels: labels,
-            _fonts: [heading, section, body, strong],
+            _fonts: [heading, section, body, strong, address, glyph],
             vault,
             devices: RefCell::new(devices),
             outgoing: RefCell::new(None),
@@ -318,7 +374,33 @@ impl Dashboard {
     }
 
     fn button_event(&self, handle: nwg::ControlHandle) {
-        if self.updates.toggle_clicked(handle) {
+        if handle == self.minimize.handle {
+            self.window.minimize();
+        } else if handle == self.maximize.handle {
+            if unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(
+                    self.window.handle.hwnd().unwrap().cast(),
+                )
+            } != 0
+            {
+                self.window.restore();
+            } else {
+                self.window.maximize();
+            }
+        } else if handle == self.close.handle {
+            nwg::stop_thread_dispatch();
+        } else if handle == self.cards[0].handle {
+            self.entered.set_focus();
+        } else if handle == self.cards[1].handle {
+            self.button_event(self.copy.handle);
+        } else if handle == self.cards[2].handle {
+            self.updates.show_home();
+            self.refresh_library_visibility();
+        } else if handle == self.cards[3].handle {
+            let _ = crate::updates::diagnose();
+        } else if handle == self.cards[4].handle {
+            self.button_event(self.reset.handle);
+        } else if self.updates.toggle_clicked(handle) {
             if self.updates.open() {
                 self.set_session_page(false);
             }
@@ -682,6 +764,9 @@ impl Dashboard {
 
     fn refresh_library_visibility(&self) {
         let visible = !self.updates.open() && !self.session_page.get();
+        for card in &self.cards {
+            card.set_visible(visible && !self.favorites_only.get());
+        }
         let empty = self.visible_devices.borrow().is_empty();
         self.library_surface.set(if !visible {
             LibrarySurface::Updates
@@ -704,24 +789,14 @@ impl Dashboard {
             button.set_visible(visible && !empty);
         }
         self.recent.set_text(if self.favorites_only.get() {
-            "Recentes"
+            "Sessões recentes"
         } else {
-            "• Recentes"
+            "• Sessões recentes"
         });
         self.favorites.set_text(if self.favorites_only.get() {
             "• Favoritos"
         } else {
             "Favoritos"
-        });
-        self.grid.set_text(if self.grid_mode.get() {
-            "• Grade"
-        } else {
-            "Grade"
-        });
-        self.rows.set_text(if self.grid_mode.get() {
-            "Lista"
-        } else {
-            "• Lista"
         });
         self.list.set_visible(visible && !empty);
         self.empty_title.set_visible(visible && empty);
@@ -763,7 +838,7 @@ impl Dashboard {
         self.copy.set_visible(sharing && home);
         self.retry_share.set_visible(!sharing && home);
         self.reset.set_enabled(invite_ready || !sharing);
-        self.stop.set_enabled(self.session_active());
+        self.stop.set_visible(self.session_active());
         self.copy.set_enabled(invite_ready);
         self.control.set_enabled(self.incoming.get());
         self.favorite.set_enabled(!viewing && selected.is_some());
@@ -780,15 +855,18 @@ impl Dashboard {
             },
         );
         self.updates.refresh(self.session_active());
-        self.share_state.set_text(if self.incoming.get() {
-            "Sua tela está sendo visualizada"
-        } else if invite_ready {
-            "Pronto para receber uma conexão"
-        } else if sharing {
-            "Preparando convite…"
-        } else {
-            "Compartilhamento indisponível"
-        });
+        let address = self
+            .outgoing
+            .borrow()
+            .as_deref()
+            .and_then(|invite| invite.parse::<Invitation>().ok())
+            .map(|invite| invite.endpoint_id().fmt_short().to_string().to_uppercase());
+        self.share_state
+            .set_text(address.as_deref().unwrap_or(if sharing {
+                "Aguardando…"
+            } else {
+                "Indisponível"
+            }));
     }
 }
 
@@ -813,11 +891,17 @@ fn label(
 ) -> Result<nwg::Label> {
     let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Label::default();
+    let alignment = if matches!(slot, Slot::ShareStateText | Slot::Status | Slot::LocalHint) {
+        nwg::HTextAlign::Center
+    } else {
+        nwg::HTextAlign::Left
+    };
     let builder = nwg::Label::builder()
         .parent(parent)
         .text(text)
         .position((x, y))
         .size((width, height))
+        .h_align(alignment)
         .background_color(theme.label_padding(tone))
         .font(Some(font));
     builder.build(&mut control)?;
