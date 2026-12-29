@@ -1,6 +1,6 @@
 # OneDesk
 
-Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. Nas conexões pelo painel, o visualizador Windows pode usar teclado e mouse quando o controle estiver habilitado no transmissor. O Android funciona como visualizador.
+Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. Nas conexões entre PCs Windows pelo painel, o convite dá acesso à tela, ao teclado e ao mouse. O Android funciona como visualizador.
 
 ## Instalar no Windows x64
 
@@ -27,7 +27,7 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 ## Compartilhar pela internet
 
 1. Abra o OneDesk em ambos os PCs. O painel fica disponível para receber conexões assim que preparar o convite.
-2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem vai assistir. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar**.
+2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem pode controlar este PC. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar**.
 3. Nas próximas sessões, mantenha o OneDesk aberto no transmissor e dê dois cliques no nome dele em **Computadores** no visualizador.
 
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, feche o OneDesk. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
@@ -36,9 +36,10 @@ A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem
 
 ## Controlar um PC Windows e medir a resposta
 
-1. No PC que será controlado, abra o OneDesk, selecione **Ativar controle remoto** e confirme uma vez. O convite anterior perde a validade. Copie o novo convite e compartilhe apenas com quem poderá usar teclado e mouse.
-2. No outro PC Windows, conecte com o novo convite. O controle ativa automaticamente e aparece no título do visualizador. **F6** pausa ou reativa o controle no visualizador. No transmissor, **Desativar controle remoto** derruba a sessão recebida e invalida o convite de controle.
-3. Para o diagnóstico, abra **Alvo de teste** no transmissor. Pressione **F8** no visualizador e clique no centro do alvo colorido. Espere cada troca de cor antes de clicar novamente. Pressione **F8** para salvar antes dos 60 segundos e **F9** para abrir a pasta dos relatórios.
+1. Conecte pelo painel com o convite do PC remoto. O visualizador Windows ativa teclado e mouse automaticamente. **F6** pausa ou retoma o controle.
+2. Para o diagnóstico, abra **Alvo de teste** no transmissor. Pressione **F8** no visualizador e clique no centro do alvo colorido. Espere cada troca de cor antes de clicar novamente. Pressione **F8** para salvar antes dos 60 segundos e **F9** para abrir a pasta dos relatórios.
+
+Ao atualizar para a v0.5.10, os convites que davam acesso apenas à visualização são substituídos uma vez. Para esses computadores, copie e salve o novo convite.
 
 O relatório de vídeo continua registrando quadros, rota, integridade e latência. O arquivo com sufixo `.controle.csv` registra o tempo até a confirmação do comando, o processamento no transmissor e, para cliques no alvo em modo nativo, o tempo até o quadro de resposta ser enviado à janela do visualizador. O diagnóstico inclui cliques, rolagem, teclas e erros de confirmação, sem guardar quais teclas foram digitadas. Use `python scripts/analyze-diagnostic.py RELATORIO.csv` para ler o resumo. O tempo visual medido termina no envio do quadro à janela, antes da atualização física do monitor.
 

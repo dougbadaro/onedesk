@@ -80,7 +80,6 @@ struct Dashboard {
     retry_share: nwg::Button,
     copy: nwg::Button,
     control: nwg::Button,
-    unattended_toggle: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
     status: nwg::Label,
@@ -93,7 +92,6 @@ struct Dashboard {
     host: RefCell<Option<Job>>,
     viewer: RefCell<Option<Job>>,
     incoming: Cell<bool>,
-    unattended: Cell<bool>,
 }
 
 impl Dashboard {
@@ -124,6 +122,12 @@ impl Dashboard {
             label("Acesso remoto", PageTitle, &heading, Text)?,
             label("Conectar a um PC", ConnectTitle, &section, LocalText)?,
             label("Compartilhar minha tela", LocalTitle, &section, LocalText)?,
+            label(
+                "O convite dá acesso à tela, ao teclado e ao mouse.",
+                LocalHint,
+                &body,
+                LocalMuted,
+            )?,
         ];
         let share_state = label("", ShareStateText, &strong, Accent)?;
         let library_title = label("Computadores", LibraryTitle, &section, Text)?;
@@ -162,7 +166,6 @@ impl Dashboard {
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Copiar convite", Copy, Primary)?;
         let control = button("Alvo de teste", Control, Secondary)?;
-        let unattended_toggle = button("Ativar controle remoto", Unattended, Secondary)?;
         let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
@@ -203,7 +206,6 @@ impl Dashboard {
             notice.sender(),
         )?;
         let devices = vault.devices()?;
-        let unattended = vault.profile()?.unattended_control;
         let dashboard = Self {
             join,
             forget,
@@ -214,7 +216,6 @@ impl Dashboard {
             retry_share,
             copy,
             control,
-            unattended_toggle,
             reset,
             stop,
             window,
@@ -244,7 +245,6 @@ impl Dashboard {
             host: RefCell::new(None),
             viewer: RefCell::new(None),
             incoming: Cell::new(false),
-            unattended: Cell::new(unattended),
         };
         dashboard.refresh_list();
         Ok((dashboard, theme))
@@ -317,7 +317,7 @@ impl Dashboard {
             if let Some(invite) = self.outgoing.borrow().as_deref() {
                 nwg::Clipboard::set_data_text(&self.window, invite);
                 self.status
-                    .set_text("Convite copiado. Envie-o em particular a quem vai visualizar.");
+                    .set_text("Convite copiado. Envie-o só a quem pode controlar este PC.");
             }
         } else if handle == self.control.handle {
             let launched = std::env::current_exe().and_then(|exe| {
@@ -330,8 +330,6 @@ impl Dashboard {
                 self.status
                     .set_text(&format!("Não foi possível abrir o alvo: {error}"));
             }
-        } else if handle == self.unattended_toggle.handle {
-            self.toggle_unattended();
         } else if handle == self.stop.handle {
             self.viewer.borrow_mut().take();
             self.status.set_text("Sessão encerrada.");
@@ -369,32 +367,6 @@ impl Dashboard {
 
     fn start_sharing(&self) {
         self.start(SessionKind::Share, None, None, HOME_STATUS);
-    }
-
-    fn toggle_unattended(&self) {
-        let enable = !self.unattended.get();
-        let (title, message) = if enable {
-            (
-                "Ativar controle remoto",
-                "Quem tiver o novo convite poderá usar o teclado e o mouse enquanto o OneDesk estiver aberto. Trocar o convite e ativar o controle neste PC?",
-            )
-        } else {
-            (
-                "Desativar controle remoto",
-                "O controle será desligado, a conexão recebida será encerrada e o convite atual perderá a validade. Continuar?",
-            )
-        };
-        if self.confirm(title, message) {
-            match self.vault.set_unattended_control(enable) {
-                Ok(()) => {
-                    self.unattended.set(enable);
-                    self.restart_sharing();
-                }
-                Err(error) => self
-                    .status
-                    .set_text(&format!("Não foi possível salvar a autorização: {error}")),
-            }
-        }
     }
 
     fn restart_sharing(&self) {
@@ -714,13 +686,7 @@ impl Dashboard {
         self.reset.set_enabled(invite_ready || !sharing);
         self.stop.set_enabled(self.session_active());
         self.copy.set_enabled(invite_ready);
-        self.control
-            .set_enabled(self.incoming.get() && self.unattended.get());
-        self.unattended_toggle.set_text(if self.unattended.get() {
-            "Desativar controle remoto"
-        } else {
-            "Ativar controle remoto"
-        });
+        self.control.set_enabled(self.incoming.get());
         self.favorite.set_enabled(!viewing && selected.is_some());
         self.favorite.set_text(
             if selected.is_some_and(|index| {

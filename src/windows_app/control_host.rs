@@ -11,21 +11,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::control_wire::{Event, GREETING, LEGACY_GREETING, PACKET, RESPONSE, reply};
 
+#[derive(Default)]
 pub(super) struct Permission {
     online: bool,
-    enabled: bool,
     held: Held,
 }
 
 impl Permission {
-    pub(super) fn new(enabled: bool) -> Self {
-        Self {
-            online: false,
-            enabled,
-            held: Held::default(),
-        }
-    }
-
     pub(super) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {
@@ -34,7 +26,7 @@ impl Permission {
     }
 
     fn allows_control(&self) -> bool {
-        self.online && self.enabled
+        self.online
     }
 }
 
@@ -52,7 +44,7 @@ fn run(stream: &mut ControlStream, permission: &Mutex<Permission>) -> io::Result
         ));
     }
     if !permission.lock().unwrap().allows_control() {
-        return Err(io::Error::other("Controle não habilitado neste PC."));
+        return Err(io::Error::other("Sessão de visualização encerrada."));
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
@@ -233,11 +225,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unattended_control_requires_a_local_opt_in_and_an_active_session() {
-        let mut view_only = Permission::new(false);
-        view_only.set_online(true);
-        assert!(!view_only.allows_control());
-        let mut controlled = Permission::new(true);
+    fn control_requires_an_active_authenticated_session() {
+        let mut controlled = Permission::default();
         assert!(!controlled.allows_control());
         controlled.set_online(true);
         assert!(controlled.allows_control());

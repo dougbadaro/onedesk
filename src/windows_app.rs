@@ -156,9 +156,7 @@ fn dashboard_host() -> Result<()> {
     let profile = crate::devices::Vault::open()?.profile()?;
     let active = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
     let stopping = Arc::clone(&active);
-    let permission = Arc::new(Mutex::new(control_host::Permission::new(
-        profile.unattended_control,
-    )));
+    let permission = Arc::new(Mutex::new(control_host::Permission::default()));
     let commands = Arc::clone(&permission);
     watch_dashboard(move |command| match command {
         None | Some("disconnect") => {
