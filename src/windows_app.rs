@@ -14,6 +14,9 @@ use onedesk::session::{self, CODE_LEN, Identity, Result};
 
 use crate::capture::DesktopCapture;
 
+mod control_host;
+mod control_view;
+mod control_wire;
 mod diagnostics;
 
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
@@ -37,6 +40,7 @@ pub fn run() -> Result<()> {
             Some("--menu") => menu(),
             Some("--dashboard-host") => dashboard_host(),
             Some("--dashboard-view") => view_online(true),
+            Some("--control-test-target") => control_view::test_target(),
             _ => Err(USAGE.into()),
         };
     }
@@ -151,11 +155,26 @@ fn host_online() -> Result<()> {
 fn dashboard_host() -> Result<()> {
     let active = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
     let stopping = Arc::clone(&active);
-    watch_dashboard(move |command| {
-        if command == "disconnect"
-            && let Some(close) = stopping.lock().unwrap().take()
-        {
-            close();
+    let permission = Arc::new(Mutex::new(control_host::Permission::default()));
+    let commands = Arc::clone(&permission);
+    watch_dashboard(move |command| match command {
+        None | Some("disconnect") => {
+            {
+                let mut permission = commands.lock().unwrap();
+                permission.online = false;
+                permission.revoke();
+            }
+            if let Some(close) = stopping.lock().unwrap().take() {
+                close();
+            }
+        }
+        Some(line) => {
+            if let Some((action, request)) = line.split_once(' ')
+                && matches!(action, "allow" | "deny")
+                && let Ok(request) = request.parse()
+            {
+                commands.lock().unwrap().answer(request, action == "allow");
+            }
         }
     });
     let profile = crate::devices::Vault::open()?.profile()?;
@@ -164,10 +183,26 @@ fn dashboard_host() -> Result<()> {
     connection.serve(&profile.code, |stream| {
         *active.lock().unwrap() = Some(Box::new(stream.closer()));
         println!("Visualizador autorizado.");
+        let close = stream.closer();
+        let control = stream.control_channel(false);
+        permission.lock().unwrap().online = true;
+        let grant = Arc::clone(&permission);
+        let worker = thread::spawn(move || {
+            while let Ok(stream) = control() {
+                control_host::serve(stream, &grant);
+            }
+        });
         let latency = stream.latency_sender();
         let profile = stream.watch_profile();
         let result = share_session(stream, true, latency, profile);
         active.lock().unwrap().take();
+        {
+            let mut permission = permission.lock().unwrap();
+            permission.online = false;
+            permission.revoke();
+        }
+        close();
+        let _ = worker.join();
         match result {
             ShareEnd::Capture(error) => Err(error.into()),
             ShareEnd::Connection(_) => {
@@ -215,6 +250,7 @@ fn view_online(saved_route: bool) -> Result<()> {
         latency: stream.watch_latency(),
         profile: Box::new(stream.profile_sender()),
         route: Box::new(stream.route_reader()),
+        control: saved_route.then(|| Arc::new(stream.control_channel(true)) as control_view::Open),
     };
     (network.profile)(NATIVE_PROFILE);
     let result = display(stream, close, Some(network));
@@ -222,7 +258,7 @@ fn view_online(saved_route: bool) -> Result<()> {
     result
 }
 
-fn watch_dashboard(mut on_command: impl FnMut(&str) + Send + 'static) {
+fn watch_dashboard(mut on_command: impl FnMut(Option<&str>) + Send + 'static) {
     // The pipe closes even if Windows terminates the dashboard unexpectedly.
     thread::spawn(move || {
         for line in io::stdin()
@@ -230,8 +266,9 @@ fn watch_dashboard(mut on_command: impl FnMut(&str) + Send + 'static) {
             .lines()
             .map_while(std::result::Result::ok)
         {
-            on_command(&line);
+            on_command(Some(&line));
         }
+        on_command(None);
         std::process::exit(0);
     });
 }
@@ -425,6 +462,7 @@ struct ViewerNetwork {
     latency: Latency,
     profile: Box<dyn Fn(u8)>,
     route: Box<dyn Fn() -> Option<bool>>,
+    control: Option<control_view::Open>,
 }
 
 fn display(
@@ -451,6 +489,10 @@ fn display(
         },
     )?;
     window.set_target_fps(0);
+    let mut control = network
+        .as_ref()
+        .and_then(|state| state.control.as_ref())
+        .and_then(|open| control_view::Viewer::new(&window, Arc::clone(open)).ok());
     window.update_with_buffer(
         &displayed.frame.pixels,
         displayed.frame.width,
@@ -490,8 +532,12 @@ fn display(
     let mut report: Option<diagnostics::Report> = None;
     let mut report_label = "";
     let mut previous_caption = None;
-    while window.is_open() && !window.is_key_down(Key::Escape) {
-        let route = match network.as_ref().map_or(Some(true), |state| (state.route)()) {
+    let mut route = 0;
+    while window.is_open()
+        && (control.as_ref().is_some_and(|control| control.active())
+            || !window.is_key_down(Key::Escape))
+    {
+        route = match network.as_ref().map_or(Some(true), |state| (state.route)()) {
             Some(true) => 1,
             Some(false) => 2,
             None => 0,
@@ -503,6 +549,18 @@ fn display(
             last_profile = Instant::now();
         }
         let reading = network.as_ref().and_then(|state| state.latency.reading());
+        if let Some(control) = &mut control {
+            if window.is_key_pressed(Key::F6, KeyRepeat::No) {
+                control.toggle();
+            }
+            if control
+                .poll(&displayed.frame, report.as_mut(), route)
+                .is_err()
+            {
+                report = None;
+                report_label = " · Falha ao gravar CSV";
+            }
+        }
         if window.is_key_pressed(Key::F9, KeyRepeat::No) && diagnostics::open_directory().is_err() {
             report_label = " · Falha ao abrir a pasta";
         }
@@ -511,7 +569,11 @@ fn display(
             .as_ref()
             .is_some_and(|active| active.expired() || toggle)
         {
-            report_label = finish_report(report.take().unwrap());
+            let mut finished = report.take().unwrap();
+            if let Some(control) = &mut control {
+                let _ = control.write_ready(&mut finished, route, true);
+            }
+            report_label = finish_report(finished);
         } else if toggle {
             match diagnostics::Report::start() {
                 Ok(active) => {
@@ -537,6 +599,7 @@ fn display(
             displayed.frame.height,
             reading.map(|value| value.millis),
             report_label,
+            control.as_ref().map_or("", |control| control.label()),
         );
         if previous_caption != Some(caption_state) {
             previous_caption = Some(caption_state);
@@ -546,8 +609,8 @@ fn display(
                 .4
                 .map_or_else(String::new, |value| format!(" · {value} ms"));
             window.set_title(&format!(
-                "OneDesk · {path} · {}×{}{mode}{elapsed}{report_label} · F8 Teste · F9 Pasta",
-                caption_state.2, caption_state.3
+                "OneDesk · {path} · {}×{}{mode}{elapsed}{report_label} · F8 Teste · F9 Pasta · {}",
+                caption_state.2, caption_state.3, caption_state.6
             ));
         }
         match frames.recv_timeout(Duration::from_millis(8)) {
@@ -564,6 +627,9 @@ fn display(
                 }
                 let sequence = frame.frame.sequence;
                 displayed = frame;
+                if let Some(control) = &mut control {
+                    control.inspect(&displayed.frame);
+                }
                 if ack_sender.send(sequence).is_err() {
                     break;
                 }
@@ -583,9 +649,13 @@ fn display(
             }
         }
     }
-    if let Some(active) = report {
+    if let Some(mut active) = report {
+        if let Some(control) = &mut control {
+            let _ = control.write_ready(&mut active, route, true);
+        }
         let _ = finish_report(active);
     }
+    drop(control);
     drop(window);
     drop(displayed);
     drop(frames);

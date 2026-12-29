@@ -6,7 +6,7 @@ react {
     autolinkLibrariesWithApp()
 }
 
-def releaseVersion = providers.gradleProperty("onedeskVersion").orElse("0.5.6").get()
+def releaseVersion = providers.gradleProperty("onedeskVersion").orElse("0.5.7").get()
 def versionParts = releaseVersion.tokenize(".").collect { it.toInteger() }
 
 android {

@@ -1,10 +1,10 @@
-"""Summarize the CSV saved by OneDesk's Android transmission test."""
+"""Summarize OneDesk video and remote-control diagnostic CSVs."""
 
 import argparse
 import csv
 from collections import Counter, defaultdict
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 
 
 def p95(values):
@@ -20,6 +20,9 @@ def numbers(rows, field):
 def show(path):
     with path.open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
+    if rows and {"event_id", "result", "input_ack_us", "input_to_visual_us"}.issubset(rows[0]):
+        show_input(path, rows)
+        return
     if not rows or not {"type", "elapsed_ms", "sequence", "codec", "integrity"}.issubset(rows[0]):
         raise ValueError("O CSV não contém medições do OneDesk.")
 
@@ -55,7 +58,7 @@ def show(path):
     for name, field in [
         ("Espera de leitura + decodificação", "read_decode_us"),
         ("Decodificação e reconstrução", "decode_us"),
-        ("Desenho no Android", "submit_us"),
+        ("Desenho no receptor", "submit_us"),
     ]:
         result = numbers(frames, field)
         if result:
@@ -67,6 +70,21 @@ def show(path):
             worst_window = max(int(row["ack_p95_ms"]) for row in windows)
             print(f"Captura até ACK: média ponderada {weighted / count:.1f} ms ({count} amostras); "
                   f"maior p95 por janela {worst_window} ms")
+
+
+def show_input(path, rows):
+    print(f"\n{path.name} | {len(rows)} eventos de controle")
+    print(f"Eventos: {dict(Counter(row['event'] for row in rows))}")
+    print(f"Resultados: {dict(Counter(row['result'] for row in rows))}")
+    for label, key in [
+        ("Entrada até confirmação", "input_ack_us"),
+        ("Processamento no transmissor", "host_apply_us"),
+        ("Clique até envio do quadro para exibição", "input_to_visual_us"),
+    ]:
+        values = [int(row[key]) / 1000 for row in rows if row[key] and row["result"] != "rejected"]
+        if values:
+            print(f"{label}: média {mean(values):.2f} ms, p50 {median(values):.2f} ms, "
+                  f"p95 {p95(values):.2f} ms, máximo {max(values):.2f} ms ({len(values)} amostras)")
 
 
 def main():

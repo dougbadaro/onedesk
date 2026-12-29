@@ -79,6 +79,7 @@ struct Dashboard {
     connect: nwg::Button,
     retry_share: nwg::Button,
     copy: nwg::Button,
+    control: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
     status: nwg::Label,
@@ -91,6 +92,7 @@ struct Dashboard {
     host: RefCell<Option<Job>>,
     viewer: RefCell<Option<Job>>,
     incoming: Cell<bool>,
+    control_request: Cell<Option<u64>>,
 }
 
 impl Dashboard {
@@ -164,6 +166,7 @@ impl Dashboard {
         let connect = button("Conectar", Connect, Primary)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Copiar convite", Copy, Primary)?;
+        let control = button("Alvo de teste", Control, Secondary)?;
         let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
@@ -213,6 +216,7 @@ impl Dashboard {
             connect,
             retry_share,
             copy,
+            control,
             reset,
             stop,
             window,
@@ -242,6 +246,7 @@ impl Dashboard {
             host: RefCell::new(None),
             viewer: RefCell::new(None),
             incoming: Cell::new(false),
+            control_request: Cell::new(None),
         };
         dashboard.refresh_list();
         Ok((dashboard, theme))
@@ -316,15 +321,40 @@ impl Dashboard {
                 self.status
                     .set_text("Convite copiado. Envie-o em particular a quem vai visualizar.");
             }
+        } else if handle == self.control.handle {
+            if let Some(request) = self.control_request.get() {
+                let allowed = self.confirm(
+                    "Autorizar controle remoto",
+                    "O visualizador conectado poderá usar seu teclado e mouse nesta sessão. Para interromper, use Encerrar sessão. Autorizar agora?",
+                );
+                self.control_request.set(None);
+                let action = if allowed { "allow" } else { "deny" };
+                if let Some(host) = self.host.borrow_mut().as_mut() {
+                    let _ = host.command(&format!("{action} {request}"));
+                }
+                self.refresh_buttons();
+            } else {
+                let launched = std::env::current_exe().and_then(|exe| {
+                    Command::new(exe)
+                        .arg("--control-test-target")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn()
+                });
+                if let Err(error) = launched {
+                    self.status
+                        .set_text(&format!("Não foi possível abrir o alvo: {error}"));
+                }
+            }
         } else if handle == self.stop.handle {
             self.viewer.borrow_mut().take();
             self.status.set_text("Sessão encerrada.");
             if self.incoming.get() {
+                self.control_request.set(None);
                 let sent = self
                     .host
                     .borrow_mut()
                     .as_mut()
-                    .is_some_and(|host| writeln!(host.commands, "disconnect").is_ok());
+                    .is_some_and(|host| host.command("disconnect").is_ok());
                 if sent {
                     self.status.set_text("Encerrando a conexão recebida…");
                 } else {
@@ -359,6 +389,7 @@ impl Dashboard {
         self.host.borrow_mut().take();
         self.outgoing.borrow_mut().take();
         self.incoming.set(false);
+        self.control_request.set(None);
         self.start_sharing();
     }
 
@@ -450,8 +481,26 @@ impl Dashboard {
                 }
                 EngineEvent::Waiting => {
                     self.incoming.set(false);
+                    self.control_request.set(None);
                     self.status
                         .set_text("Visualizador desconectado. O compartilhamento continua ativo.");
+                    self.refresh_buttons();
+                }
+                EngineEvent::ControlRequest(id) => {
+                    self.control_request.set(Some(id));
+                    self.status.set_text("O visualizador solicitou controle. Autorize no painel se reconhecer a sessão.");
+                    self.refresh_buttons();
+                }
+                EngineEvent::ControlActive => {
+                    self.status
+                        .set_text("Controle remoto ativo. Use Encerrar sessão para interromper.");
+                }
+                EngineEvent::ControlEnded => {
+                    self.control_request.set(None);
+                    if self.incoming.get() {
+                        self.status
+                            .set_text("Controle encerrado. O visualizador continua conectado.");
+                    }
                     self.refresh_buttons();
                 }
                 EngineEvent::Remember(device) => {
@@ -485,6 +534,7 @@ impl Dashboard {
             if kind == SessionKind::Share {
                 self.outgoing.borrow_mut().take();
                 self.incoming.set(false);
+                self.control_request.set(None);
             }
             if !failed {
                 self.status.set_text("Sessão encerrada.");
@@ -661,6 +711,13 @@ impl Dashboard {
         self.reset.set_enabled(invite_ready || !sharing);
         self.stop.set_enabled(self.session_active());
         self.copy.set_enabled(invite_ready);
+        self.control.set_enabled(self.incoming.get());
+        self.control
+            .set_text(if self.control_request.get().is_some() {
+                "Autorizar controle"
+            } else {
+                "Alvo de teste"
+            });
         self.favorite.set_enabled(!viewing && selected.is_some());
         self.favorite.set_text(
             if selected.is_some_and(|index| {
@@ -808,6 +865,9 @@ enum EngineEvent {
     Invite(String),
     Viewing,
     Waiting,
+    ControlRequest(u64),
+    ControlActive,
+    ControlEnded,
     Connected,
     Remember(Option<Device>),
     Error(String),
@@ -816,7 +876,7 @@ enum EngineEvent {
 
 struct Job {
     process: Child,
-    commands: ChildStdin,
+    commands: Option<ChildStdin>,
     events: Receiver<EngineEvent>,
     remember: Option<Device>,
     closed: u8,
@@ -869,17 +929,32 @@ impl Job {
         );
         Ok(Self {
             process,
-            commands: stdin,
+            commands: Some(stdin),
             events,
             remember,
             closed: 0,
             failed: false,
         })
     }
+
+    fn command(&mut self, command: &str) -> io::Result<()> {
+        let stdin = self
+            .commands
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Motor indisponível"))?;
+        writeln!(stdin, "{command}")
+    }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
+        self.commands.take();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
+        while self.process.try_wait().ok().flatten().is_none()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         if self.process.try_wait().ok().flatten().is_none() {
             let _ = self.process.kill();
             let _ = self.process.wait();
@@ -901,6 +976,14 @@ fn read_engine(
             let event = match line.as_str() {
                 "Visualizador autorizado." => EngineEvent::Viewing,
                 "Aguardando nova conexão." => EngineEvent::Waiting,
+                "Controle remoto ativo." => EngineEvent::ControlActive,
+                "Controle remoto encerrado." => EngineEvent::ControlEnded,
+                _ if line.starts_with("Solicitação de controle ") => {
+                    let Ok(id) = line["Solicitação de controle ".len()..].parse() else {
+                        continue;
+                    };
+                    EngineEvent::ControlRequest(id)
+                }
                 "Tela conectada." => EngineEvent::Connected,
                 _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {

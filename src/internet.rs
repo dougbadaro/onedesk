@@ -303,6 +303,32 @@ pub struct InternetStream {
 }
 
 impl InternetStream {
+    #[cfg(windows)]
+    pub fn control_channel(
+        &self,
+        initiate: bool,
+    ) -> impl Fn() -> io::Result<ControlStream> + Send + use<> {
+        let connection = self.connection.clone();
+        let runtime = self.runtime.clone();
+        move || {
+            let (send, recv) = runtime
+                .block_on(async {
+                    if initiate {
+                        timeout(Duration::from_secs(5), connection.open_bi()).await
+                    } else {
+                        // An older viewer may never open a control stream.
+                        Ok(connection.accept_bi().await)
+                    }
+                })
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+            Ok(ControlStream {
+                send,
+                recv,
+                runtime: runtime.clone(),
+            })
+        }
+    }
     pub fn profile_sender(&self) -> impl Fn(u8) + Send + Sync + use<> {
         let connection = self.connection.clone();
         move |profile| {
@@ -409,6 +435,77 @@ impl InternetStream {
         let connection = self.connection.clone();
         move || connection.close(0u32.into(), b"closed")
     }
+}
+
+#[cfg(windows)]
+pub struct ControlStream {
+    send: SendStream,
+    recv: RecvStream,
+    runtime: Handle,
+}
+
+#[cfg(windows)]
+impl ControlStream {
+    pub fn split(self) -> (ControlWriter, ControlReader) {
+        (
+            ControlWriter(self.send, self.runtime.clone()),
+            ControlReader(self.recv, self.runtime),
+        )
+    }
+
+    pub fn read_packet(&mut self, bytes: &mut [u8], limit: Duration) -> io::Result<()> {
+        control_read(&self.runtime, &mut self.recv, bytes, limit)
+    }
+
+    pub fn write_packet(&mut self, bytes: &[u8]) -> io::Result<()> {
+        control_write(&self.runtime, &mut self.send, bytes)
+    }
+}
+
+#[cfg(windows)]
+pub struct ControlWriter(SendStream, Handle);
+
+#[cfg(windows)]
+impl ControlWriter {
+    pub fn write_packet(&mut self, bytes: &[u8]) -> io::Result<()> {
+        control_write(&self.1, &mut self.0, bytes)
+    }
+}
+
+#[cfg(windows)]
+pub struct ControlReader(RecvStream, Handle);
+
+#[cfg(windows)]
+impl ControlReader {
+    pub fn read_packet(&mut self, bytes: &mut [u8], limit: Duration) -> io::Result<()> {
+        control_read(&self.1, &mut self.0, bytes, limit)
+    }
+}
+
+#[cfg(windows)]
+fn control_read(
+    runtime: &Handle,
+    recv: &mut RecvStream,
+    bytes: &mut [u8],
+    limit: Duration,
+) -> io::Result<()> {
+    runtime
+        .block_on(async { timeout(limit, AsyncReadExt::read_exact(recv, bytes)).await })
+        .map_err(io::Error::other)??;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn control_write(runtime: &Handle, send: &mut SendStream, bytes: &[u8]) -> io::Result<()> {
+    runtime
+        .block_on(async {
+            timeout(
+                Duration::from_secs(3),
+                AsyncWriteExt::write_all(send, bytes),
+            )
+            .await
+        })
+        .map_err(io::Error::other)?
 }
 
 fn selected_ip_path(connection: &Connection) -> Option<bool> {
@@ -649,6 +746,17 @@ mod tests {
                 } else {
                     protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 }
+                #[cfg(windows)]
+                if visits == 1 {
+                    let mut input = stream.control_channel(false)()?;
+                    let mut packet = [0; 4];
+                    input.read_packet(&mut packet, Duration::from_secs(3))?;
+                    assert_eq!(&packet, b"ping");
+                    input.write_packet(b"pong")?;
+                    // Keep the stream alive until the peer has consumed the reply.
+                    input.read_packet(&mut packet, Duration::from_secs(3))?;
+                    assert_eq!(&packet, b"done");
+                }
                 protocol::read_ack(&mut stream, visits)?;
                 stream.latency_sender()(
                     visits,
@@ -692,6 +800,20 @@ mod tests {
             };
             assert_eq!(frame.sequence, expected);
             assert_eq!(stream.is_direct(), Some(true));
+            #[cfg(windows)]
+            let _control = if expected == 1 {
+                let mut input = stream.control_channel(true)().unwrap();
+                input.write_packet(b"ping").unwrap();
+                let mut packet = [0; 4];
+                input
+                    .read_packet(&mut packet, Duration::from_secs(3))
+                    .unwrap();
+                assert_eq!(&packet, b"pong");
+                input.write_packet(b"done").unwrap();
+                Some(input)
+            } else {
+                None
+            };
             protocol::write_ack(&mut stream, expected).unwrap();
             assert_eq!(acks.recv_timeout(Duration::from_secs(3)).unwrap(), expected);
             if let Some(latency) = latency {

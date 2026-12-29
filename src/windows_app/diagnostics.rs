@@ -9,6 +9,8 @@ use onedesk::protocol::ReceivedFrame;
 
 pub(super) struct Report {
     destination: BufWriter<File>,
+    control_path: Option<PathBuf>,
+    control_log: Option<BufWriter<File>>,
     started: Instant,
     last_flush: Instant,
     last_window: Option<u32>,
@@ -20,6 +22,15 @@ const HEADER: &str = concat!(
     "rtt_ms,window_frames,zoom_1to1,integrity,android_sdk\n"
 );
 
+pub(super) struct ControlSample {
+    pub id: u32,
+    pub route: u8,
+    pub kind: &'static str,
+    pub result: &'static str,
+    pub ack_us: Option<u128>,
+    pub host_us: Option<u32>,
+    pub visual: Option<(u32, u128)>,
+}
 fn directory() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| io::Error::other("Pasta de dados do Windows indisponível"))?;
@@ -45,8 +56,13 @@ impl Report {
             "OneDesk-Windows-{stamp}-{}.csv",
             std::process::id()
         ));
-        let destination = OpenOptions::new().write(true).create_new(true).open(path)?;
-        Self::create(destination)
+        let destination = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let mut report = Self::create(destination)?;
+        report.control_path = Some(path.with_extension("controle.csv"));
+        Ok(report)
     }
 
     fn create(file: File) -> io::Result<Self> {
@@ -56,6 +72,8 @@ impl Report {
         let started = Instant::now();
         Ok(Self {
             destination,
+            control_path: None,
+            control_log: None,
             started,
             last_flush: started,
             last_window: None,
@@ -127,13 +145,54 @@ impl Report {
     pub(super) fn flush_periodically(&mut self) -> io::Result<()> {
         if self.last_flush.elapsed() >= Duration::from_secs(1) {
             self.destination.flush()?;
+            if let Some(log) = &mut self.control_log {
+                log.flush()?;
+            }
             self.last_flush = Instant::now();
         }
         Ok(())
     }
 
     pub(super) fn finish(mut self) -> io::Result<()> {
+        if let Some(log) = &mut self.control_log {
+            log.flush()?;
+        }
         self.destination.flush()
+    }
+
+    pub(super) fn control(&mut self, sample: ControlSample) -> io::Result<()> {
+        let ControlSample {
+            id,
+            route,
+            kind,
+            result,
+            ack_us,
+            host_us,
+            visual,
+        } = sample;
+        if self.control_log.is_none() {
+            let path = self
+                .control_path
+                .as_ref()
+                .ok_or_else(|| io::Error::other("CSV de controle indisponível"))?;
+            let mut log =
+                BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
+            writeln!(
+                log,
+                "elapsed_ms,event_id,route,event,result,input_ack_us,host_apply_us,visual_frame,input_to_visual_us"
+            )?;
+            self.control_log = Some(log);
+        }
+        let (frame, visible_us) = visual.unzip();
+        writeln!(
+            self.control_log.as_mut().unwrap(),
+            "{},{id},{route},{kind},{result},{},{},{},{}",
+            self.started.elapsed().as_millis(),
+            ack_us.map_or_else(String::new, |x| x.to_string()),
+            host_us.map_or_else(String::new, |x| x.to_string()),
+            frame.map_or_else(String::new, |x| x.to_string()),
+            visible_us.map_or_else(String::new, |x| x.to_string())
+        )
     }
 }
 
@@ -141,6 +200,39 @@ impl Report {
 mod tests {
     use super::*;
     use onedesk::{internet::LatencyWindow, protocol::Frame};
+
+    #[test]
+    fn control_csv_keeps_input_and_visual_timings_separate() {
+        let path =
+            std::env::temp_dir().join(format!("onedesk-control-schema-{}.csv", std::process::id()));
+        let control_path = path.with_extension("controle.csv");
+        let mut report = Report::create(File::create(&path).unwrap()).unwrap();
+        report.control_path = Some(control_path.clone());
+        report
+            .control(ControlSample {
+                id: 7,
+                route: 1,
+                kind: "click",
+                result: "visual",
+                ack_us: Some(27300),
+                host_us: Some(850),
+                visual: Some((23, 55000)),
+            })
+            .unwrap();
+        report.finish().unwrap();
+        let file = fs::read_to_string(&control_path).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_file(control_path).unwrap();
+        let rows = file
+            .lines()
+            .map(|line| line.split(',').collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(rows[0].len(), rows[1].len());
+        assert_eq!(
+            &rows[1][1..],
+            ["7", "1", "click", "visual", "27300", "850", "23", "55000"]
+        );
+    }
 
     #[test]
     fn windows_report_matches_android_csv_columns() {

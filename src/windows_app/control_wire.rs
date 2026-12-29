@@ -1,0 +1,125 @@
+pub(super) const GREETING: &[u8; 8] = b"ODCTRL01";
+pub(super) const PACKET: usize = 22;
+pub(super) const RESPONSE: usize = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Event {
+    Key {
+        scan: u8,
+        extended: bool,
+        down: bool,
+    },
+    Point {
+        x: u16,
+        y: u16,
+        button: u8,
+        down: bool,
+        wheel: i16,
+    },
+    Pulse,
+    Release,
+}
+
+impl Event {
+    pub(super) fn encode(self, grant: [u8; 8], id: u32) -> [u8; PACKET] {
+        let mut packet = [0; PACKET];
+        packet[..8].copy_from_slice(&grant);
+        packet[8..12].copy_from_slice(&id.to_be_bytes());
+        let tail = &mut packet[12..];
+        match self {
+            Self::Key {
+                scan,
+                extended,
+                down,
+            } => tail[..4].copy_from_slice(&[1, scan, extended.into(), down.into()]),
+            Self::Point {
+                x,
+                y,
+                button,
+                down,
+                wheel,
+            } => {
+                tail[0] = 2;
+                tail[1..3].copy_from_slice(&x.to_be_bytes());
+                tail[3..5].copy_from_slice(&y.to_be_bytes());
+                tail[5] = button;
+                tail[6] = down.into();
+                tail[7..9].copy_from_slice(&wheel.to_be_bytes());
+            }
+            Self::Pulse => tail[0] = 3,
+            Self::Release => tail[0] = 4,
+        }
+        packet
+    }
+
+    pub(super) fn decode(packet: [u8; PACKET], grant: [u8; 8]) -> Option<(u32, Self)> {
+        if packet[..8] != grant {
+            return None;
+        }
+        let id = u32::from_be_bytes(packet[8..12].try_into().unwrap());
+        let tail = &packet[12..];
+        let event = match *tail {
+            [
+                1,
+                scan @ 1..=127,
+                extended @ 0..=1,
+                down @ 0..=1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ] => Self::Key {
+                scan,
+                extended: extended != 0,
+                down: down != 0,
+            },
+            [2, x1, x2, y1, y2, button @ 0..=3, down @ 0..=1, w1, w2, 0]
+                if (button == 0 && down == 0) || (button != 0 && w1 == 0 && w2 == 0) =>
+            {
+                Self::Point {
+                    x: u16::from_be_bytes([x1, x2]),
+                    y: u16::from_be_bytes([y1, y2]),
+                    button,
+                    down: down != 0,
+                    wheel: i16::from_be_bytes([w1, w2]),
+                }
+            }
+            [3, 0, 0, 0, 0, 0, 0, 0, 0, 0] if id == 0 => Self::Pulse,
+            [4, 0, 0, 0, 0, 0, 0, 0, 0, 0] if id == 0 => Self::Release,
+            _ => return None,
+        };
+        Some((id, event))
+    }
+}
+
+pub(super) fn reply(id: u32, micros: u32, applied: bool) -> [u8; RESPONSE] {
+    let mut packet = [0; RESPONSE];
+    packet[..4].copy_from_slice(&id.to_be_bytes());
+    packet[4..8].copy_from_slice(&micros.to_be_bytes());
+    packet[8] = applied.into();
+    packet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_events_with_the_current_grant() {
+        let point = Event::Point {
+            x: 20,
+            y: 30,
+            button: 1,
+            down: true,
+            wheel: 0,
+        };
+        let packet = point.encode([7; 8], 9);
+        assert_eq!(Event::decode(packet, [7; 8]), Some((9, point)));
+        assert_eq!(Event::decode(packet, [8; 8]), None);
+        let mut invalid = packet;
+        invalid[17] = 4;
+        assert_eq!(Event::decode(invalid, [7; 8]), None);
+    }
+}

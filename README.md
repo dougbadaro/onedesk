@@ -1,12 +1,14 @@
 # OneDesk
 
-Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. O visualizador apenas exibe a imagem. Para encerrar, feche a janela do visualizador ou pressione `Ctrl+C` no transmissor.
+Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. Nas conexões pelo painel, o visualizador Windows pode solicitar controle de teclado e mouse ao transmissor. O Android funciona como visualizador.
 
 ## Instalar no Windows x64
 
 [Baixe o instalador OneDesk-Setup.exe](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Setup.exe) em cada PC. Depois da instalação, abra o OneDesk pelo menu Iniciar.
 
 O aplicativo instalado consulta novas versões ao abrir. No painel **Atualizações**, escolha **Baixar atualização** e acompanhe o progresso. Depois, use **Instalar e reiniciar** quando for conveniente. Se houver uma conexão em andamento, encerre a sessão para instalar. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
+
+O atualizador consulta o manifesto publicado diretamente nos arquivos da versão. Em caso de falha ou manifesto vazio, tenta a API do GitHub. **Atualizações → Diagnóstico** testa as duas fontes sem instalar nada e abre a pasta com `OneDesk-atualizacoes.log`. O log também registra as etapas de consulta, verificação do pacote e abertura do instalador quando acionadas normalmente.
 
 ## Testar no celular ou tablet
 
@@ -31,6 +33,16 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, feche o OneDesk. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
 A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, toque no indicador de latência e abra **Qualidade** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
+
+## Controlar um PC Windows e medir a resposta
+
+1. Atualize os dois PCs, conecte pelo painel e pressione **F6** no visualizador.
+2. No computador que transmite, selecione **Autorizar controle** e confirme. O título da janela do visualizador indica quando teclado e mouse estão ativos. **F6** libera o controle no visualizador, e **Encerrar sessão** interrompe a conexão no transmissor.
+3. No transmissor, abra **Alvo de teste**. Pressione **F8** no visualizador e clique no centro do alvo colorido. Espere cada troca de cor antes de clicar novamente. Pressione **F8** para salvar antes dos 60 segundos e **F9** para abrir a pasta dos relatórios.
+
+O relatório de vídeo continua registrando quadros, rota, integridade e latência. O arquivo com sufixo `.controle.csv` registra o tempo até a confirmação do comando, o processamento no transmissor e, para cliques no alvo em modo nativo, o tempo até o quadro de resposta ser enviado à janela do visualizador. O diagnóstico inclui cliques, rolagem, teclas e erros de confirmação, sem guardar quais teclas foram digitadas. Use `python scripts/analyze-diagnostic.py RELATORIO.csv` para ler o resumo. O tempo visual medido termina no envio do quadro à janela, antes da atualização física do monitor.
+
+O transmissor precisa estar desbloqueado e com um monitor ativo nesta versão. O controle usa as permissões normais do Windows para teclado e mouse, inclusive as restrições para aplicativos elevados.
 
 ## Compartilhar na rede local
 
