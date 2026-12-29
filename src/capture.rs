@@ -1,5 +1,6 @@
 use std::ffi::c_void;
-use std::io;
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -155,10 +156,31 @@ impl DesktopCapture {
     }
 
     fn fallback(reason: impl std::fmt::Debug) -> io::Result<Self> {
+        let transition = format!("DXGI → GDI: {reason:?}");
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let directory = PathBuf::from(local)
+                .join("OneDesk.DougBadaro-data")
+                .join("diagnosticos");
+            if std::fs::create_dir_all(&directory).is_ok()
+                && let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(directory.join("OneDesk-captura.log"))
+            {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let _ = writeln!(
+                    file,
+                    "{timestamp} v{} {transition}",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+        }
         let capture = GdiCapture::new().map_err(|error| {
             io::Error::other(format!("O Windows não disponibilizou um monitor para captura. Mantenha o monitor ativo e a sessão desbloqueada. DXGI: {reason:?}. GDI: {error}"))
         })?;
-        println!("Captura de compatibilidade GDI ativa (DXGI: {reason:?}).");
+        println!("Captura de compatibilidade GDI ativa ({transition}).");
         Ok(Self::Gdi(capture))
     }
 }

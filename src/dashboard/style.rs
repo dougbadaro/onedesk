@@ -65,6 +65,7 @@ pub(super) enum ButtonTone {
     Primary,
     Secondary,
     Quiet,
+    Tab(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -157,20 +158,24 @@ impl Theme {
                     // Windows supplies this structure for the duration of WM_DRAWITEM.
                     let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
                     let (_, tone) = self.buttons.iter().find(|(id, _)| *id == item.hwndItem)?;
-                    let surface = self
+                    let slot = self
                         .controls
                         .iter()
                         .find(|(id, _)| *id == item.hwndItem)
-                        .map(|(_, slot)| match slot {
-                            Slot::Updates | Slot::Stop | Slot::HomeTab | Slot::SessionTab => {
-                                TOOLBAR
-                            }
-                            Slot::Paste => FIELD,
-                            Slot::Recent | Slot::Favorites | Slot::Grid | Slot::Rows => BACKGROUND,
-                            _ => PANEL,
-                        })
-                        .unwrap_or(PANEL);
-                    draw_button(item, *tone, surface);
+                        .map(|(_, slot)| *slot);
+                    let (tone, surface) = match slot {
+                        Some(Slot::HomeTab) => (ButtonTone::Tab(!self.session_page.get()), TOOLBAR),
+                        Some(Slot::SessionTab) => {
+                            (ButtonTone::Tab(self.session_page.get()), TOOLBAR)
+                        }
+                        Some(Slot::Updates | Slot::Stop) => (*tone, TOOLBAR),
+                        Some(Slot::Paste) => (*tone, FIELD),
+                        Some(Slot::Recent | Slot::Favorites | Slot::Grid | Slot::Rows) => {
+                            (*tone, BACKGROUND)
+                        }
+                        _ => (*tone, PANEL),
+                    };
+                    draw_button(item, tone, surface);
                     Some(1)
                 }
                 WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
@@ -506,7 +511,12 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
             }
         }
     } else if disabled {
-        (surface, BORDER, rgb(149, 137, 167))
+        let outline = if matches!(tone, ButtonTone::Tab(_)) {
+            surface
+        } else {
+            BORDER
+        };
+        (surface, outline, rgb(149, 137, 167))
     } else {
         match tone {
             ButtonTone::Primary => {
@@ -515,6 +525,8 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
             }
             ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
             ButtonTone::Quiet => (if pressed { TINT } else { surface }, surface, ACCENT),
+            ButtonTone::Tab(true) => (TINT, BORDER, TEXT),
+            ButtonTone::Tab(false) => (if pressed { PANEL } else { surface }, surface, MUTED),
         }
     };
     let mut text = [0u16; 128];
@@ -531,13 +543,12 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
         let paper = Brush::new(surface);
         unsafe { FillRect(dc, &rect, paper.handle) };
         let outline = if focus { ACCENT } else { outline };
-        rounded_surface(
-            dc,
-            &rect,
-            (rect.bottom - rect.top) * 3 / 5,
-            background,
-            outline,
-        );
+        let radius = if matches!(tone, ButtonTone::Tab(_)) {
+            12
+        } else {
+            (rect.bottom - rect.top) * 3 / 5
+        };
+        rounded_surface(dc, &rect, radius, background, outline);
     }
     unsafe {
         let saved = SaveDC(dc);

@@ -45,6 +45,8 @@ O relatório de vídeo continua registrando quadros, rota, integridade e latênc
 
 Com ambos os PCs atualizados, o mesmo clique no alvo também registra a fila de entrada do visualizador, o tempo entre o comando chegar ao PC remoto e a troca de cor ser capturada, e se a captura usou DXGI ou GDI. O trecho da captura até a janela é estimado a partir do tempo de ida e volta do controle, pois os relógios dos dois PCs são independentes. Se faltar a amostra correspondente da captura, o trecho estimado fica em branco e o tempo total continua disponível.
 
+Quando o transmissor usa GDI, a pasta de diagnóstico **desse PC** contém `OneDesk-captura.log`, com a justificativa da transição de DXGI para GDI.
+
 O transmissor precisa estar desbloqueado e com um monitor ativo nesta versão. O controle usa as permissões normais do Windows para teclado e mouse, inclusive as restrições para aplicativos elevados.
 
 ## Compartilhar na rede local

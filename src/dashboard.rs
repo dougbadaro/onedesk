@@ -184,7 +184,7 @@ impl Dashboard {
         labels.push(self::label(
             &window,
             &mut theme,
-            "Nome para salvar (opcional)",
+            "Nome opcional",
             NameLabel,
             &body,
             LocalMuted,
@@ -193,12 +193,12 @@ impl Dashboard {
 
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
         let connect = button("Conectar", Connect, Primary)?;
-        let home_tab = button("• Início", HomeTab, Secondary)?;
+        let home_tab = button("Início", HomeTab, Secondary)?;
         let session_tab = button("Sessão", SessionTab, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Copiar convite", Copy, Primary)?;
         let control = button("Alvo de teste", Control, Secondary)?;
-        let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
+        let reset = button("Revogar convites", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
@@ -422,10 +422,6 @@ impl Dashboard {
             self.updates.hide();
         }
         self.viewport.set_visible(session);
-        self.home_tab
-            .set_text(if session { "Início" } else { "• Início" });
-        self.session_tab
-            .set_text(if session { "• Sessão" } else { "Sessão" });
         self.refresh_buttons();
         self.refresh_library_visibility();
     }
