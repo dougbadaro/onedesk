@@ -2,6 +2,9 @@ package com.dougbadaro.onedesk;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -65,7 +68,16 @@ public final class SessionActivity extends Activity {
         Button end = new Button(this);
         end.setText("Encerrar");
         end.setAllCaps(false);
+        end.setTextColor(0xffd5caff);
+        end.setTextSize(15);
+        end.setPadding(dp(18), 0, dp(18), 0);
         end.setMinimumHeight(dp(48));
+        end.setStateListAnimator(null);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xff241b32);
+        pill.setCornerRadius(dp(26));
+        end.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33d5caff), pill, null));
         end.setOnClickListener(ignored -> complete(null));
         toolbar.addView(end);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));

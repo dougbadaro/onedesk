@@ -12,7 +12,7 @@ O aplicativo instalado consulta novas versões ao abrir. No painel **Atualizaç�
 
 O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para aparelhos ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite completo no celular ou tablet. Depois do primeiro quadro, o aparelho guarda o convite protegido para **Reconectar**. O visualizador indica se a rota é direta ou passa por um relay.
 
-No Android, abra **Atualizações → Gerenciar atualizações**. Se houver uma versão nova, escolha **Baixar versão** e, quando o arquivo estiver verificado, **Instalar atualização**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
+No Android, a tela inicial oferece **Baixar** quando existe uma versão nova. Quando o arquivo estiver verificado, aparece **Instalar**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
 
 O [workflow de iPhone e iPad](https://github.com/dougbadaro/onedesk/actions/workflows/ios-simulator.yml) gera um aplicativo para o simulador da Apple. A distribuição em dispositivos físicos precisa de assinatura Apple e de uma build no App Store Connect para o TestFlight.
 

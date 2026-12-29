@@ -67,7 +67,9 @@ jobs:
             --out OneDesk-Android.apk mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
           "$tools/apksigner" verify --verbose --print-certs OneDesk-Android.apk
           "$tools/zipalign" -c -P 16 4 OneDesk-Android.apk
-          "$tools/aapt2" dump badging OneDesk-Android.apk | grep '^package:'
+          badging=$("$tools/aapt2" dump badging OneDesk-Android.apk)
+          printf '%s\n' "$badging" | grep '^package:'
+          printf '%s\n' "$badging" | grep -Fx "application-label:'OneDesk'"
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:

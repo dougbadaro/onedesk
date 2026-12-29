@@ -1,5 +1,5 @@
-pub(super) const INITIAL_SIZE: (i32, i32) = (1040, 632);
-pub(super) const MIN_SIZE: (i32, i32) = (780, 500);
+pub(super) const INITIAL_SIZE: (i32, i32) = (1100, 675);
+pub(super) const MIN_SIZE: (i32, i32) = (760, 570);
 
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
@@ -7,12 +7,16 @@ pub(super) enum Slot {
     Mark,
     Brand,
     Updates,
+    PageTitle,
     ConnectionBar,
+    ConnectTitle,
     InviteLabel,
+    InviteShell,
     Invite,
     Paste,
     Connect,
     NameLabel,
+    NameShell,
     Name,
     LocalPanel,
     LocalTitle,
@@ -21,14 +25,17 @@ pub(super) enum Slot {
     Share,
     Copy,
     Revoke,
+    LibraryTitle,
     DevicesPanel,
-    DevicesDivider,
+    EmptyPanel,
+    UpdateSurface,
+    Devices,
+    EmptyTitle,
+    Empty,
     Recent,
     Favorites,
     Grid,
     Rows,
-    Devices,
-    Empty,
     Reconnect,
     Favorite,
     Remove,
@@ -58,53 +65,65 @@ impl Layout {
     pub(super) fn rect(&self, slot: Slot) -> (i32, i32, i32, i32) {
         use Slot::*;
         let w = self.width;
-        let edge = if w >= 1000 { 36 } else { 24 };
+        let edge = ((w - 1120) / 2).max(24);
         let right = w - edge;
         let span = right - edge;
-        let footer = self.height - 47;
-        let list_top = 356;
-        let list_end = footer - 52;
+        let left_card = (span - 18) * 55 / 100;
+        let share_x = edge + left_card + 18;
+        let share_width = right - share_x;
+        let form_width = left_card - 40;
+        let footer = self.height - 48;
+        let list_top = 403;
+        let list_end = (footer - 52).min(list_top + 244);
+        let tools = list_end + 7;
         match slot {
-            Toolbar => (0, 0, w, 54),
-            Mark => (edge, 10, 34, 34),
-            Brand => (edge + 44, 14, 150, 28),
-            Updates => (right - 218, 10, 218, 34),
-            ConnectionBar => (0, 54, w, 94),
-            InviteLabel => (edge, 63, 240, 20),
-            Invite => (edge, 86, span - 250, 36),
-            Paste => (right - 240, 86, 72, 36),
-            Connect => (right - 158, 86, 158, 36),
-            NameLabel => (edge, 125, 132, 20),
-            Name => (edge + 134, 122, 228, 25),
-            LocalPanel => (edge, 168, span, 136),
-            LocalTitle => (edge + 22, 180, 312, 23),
-            ShareStateText => (edge + 22, 206, span - 302, 45),
-            LocalHint => (edge + 23, 262, span - 282, 22),
-            Share => (right - 234, 182, 212, 35),
-            Copy => (right - 234, 222, 212, 32),
-            Revoke => (right - 234, 259, 212, 30),
-            DevicesPanel => (edge, 316, span, footer - 326),
-            DevicesDivider => (edge, 351, span, 1),
-            Recent => (edge, 316, 100, 33),
-            Favorites => (edge + 108, 316, 104, 33),
-            Grid => (right - 161, 316, 76, 33),
-            Rows => (right - 76, 316, 76, 33),
-            Devices => (edge, list_top, span, list_end - list_top),
-            Empty => (edge + 12, (list_top + list_end) / 2 - 10, span - 24, 21),
-            Reconnect => (edge, footer - 43, 128, 33),
-            Favorite => (edge + 137, footer - 43, 145, 33),
-            Remove => (right - 112, footer - 43, 112, 33),
-            UpdateTitle => (edge + 16, 323, 230, 28),
-            UpdateVersions => (edge + 16, 352, span - 32, 22),
-            UpdateState => (edge + 16, 377, span - 32, 24),
-            UpdateHint => (edge + 16, 405, span - 292, 32),
-            UpdateProgress => (edge + 16, 408, span - 300, 10),
-            UpdateLater => (right - 270, footer - 41, 94, 33),
-            UpdateAction => (right - 165, footer - 41, 165, 33),
-            Footer => (0, footer, w, 47),
-            StatusDot => (edge, footer + 20, 8, 8),
-            Status => (edge + 17, footer + 13, span - 190, 30),
-            Stop => (right - 158, footer + 7, 158, 33),
+            Toolbar => (0, 0, w, 58),
+            Mark => (edge, 11, 36, 36),
+            Brand => (edge + 47, 14, 174, 30),
+            Updates => (right - 190, 12, 190, 34),
+            PageTitle => (edge, 79, span, 37),
+            ConnectionBar => (edge, 126, left_card, 213),
+            ConnectTitle => (edge + 20, 141, form_width, 26),
+            InviteLabel => (edge + 21, 177, form_width, 20),
+            InviteShell => (edge + 20, 200, form_width, 40),
+            Invite => (edge + 32, 206, form_width - 96, 28),
+            Paste => (edge + left_card - 88, 203, 65, 34),
+            NameLabel => (edge + 21, 247, form_width, 20),
+            NameShell => (edge + 20, 272, form_width - 112, 40),
+            Name => (edge + 32, 278, form_width - 136, 28),
+            Connect => (edge + left_card - 121, 272, 101, 40),
+            LocalPanel => (share_x, 126, share_width, 213),
+            LocalTitle => (share_x + 20, 141, share_width - 40, 26),
+            ShareStateText => (share_x + 20, 182, share_width - 40, 28),
+            LocalHint => (share_x + 20, 215, share_width - 40, 39),
+            Share => (share_x + 20, 272, share_width - 150, 40),
+            Copy => (right - 121, 272, 101, 40),
+            Revoke => (share_x + 20, 313, share_width - 40, 23),
+            LibraryTitle => (edge, 355, 164, 27),
+            Recent => (edge + 166, 352, 93, 33),
+            Favorites => (edge + 265, 352, 96, 33),
+            Grid => (right - 138, 352, 65, 33),
+            Rows => (right - 68, 352, 68, 33),
+            EmptyPanel => (edge, 393, span, 94),
+            UpdateSurface => (edge, 345, span, 170),
+            DevicesPanel => (edge, 393, span, (list_end - 393 + 48).max(118)),
+            Devices => (edge + 12, list_top, span - 24, list_end - list_top),
+            EmptyTitle => (edge + 21, 411, span - 42, 26),
+            Empty => (edge + 21, 442, span - 42, 24),
+            Reconnect => (edge + 12, tools, 126, 34),
+            Favorite => (edge + 145, tools, 142, 34),
+            Remove => (right - 116, tools, 104, 34),
+            UpdateTitle => (edge + 21, 354, span - 42, 29),
+            UpdateVersions => (edge + 21, 394, span - 42, 24),
+            UpdateState => (edge + 21, 424, span - 42, 25),
+            UpdateHint => (edge + 21, 458, span - 296, 46),
+            UpdateProgress => (edge + 21, 458, span - 303, 12),
+            UpdateLater => (right - 268, 472, 92, 34),
+            UpdateAction => (right - 167, 472, 155, 34),
+            Footer => (0, footer, w, 48),
+            StatusDot => (edge + 1, footer + 20, 8, 8),
+            Status => (edge + 17, footer + 12, span - 180, 31),
+            Stop => (right - 153, footer + 7, 153, 34),
         }
     }
 }
@@ -123,12 +142,16 @@ mod tests {
                 Mark,
                 Brand,
                 Updates,
+                PageTitle,
                 ConnectionBar,
+                ConnectTitle,
                 InviteLabel,
+                InviteShell,
                 Invite,
                 Paste,
                 Connect,
                 NameLabel,
+                NameShell,
                 Name,
                 LocalPanel,
                 LocalTitle,
@@ -137,14 +160,17 @@ mod tests {
                 Share,
                 Copy,
                 Revoke,
+                LibraryTitle,
                 DevicesPanel,
-                DevicesDivider,
+                EmptyPanel,
+                UpdateSurface,
+                Devices,
+                EmptyTitle,
+                Empty,
                 Recent,
                 Favorites,
                 Grid,
                 Rows,
-                Devices,
-                Empty,
                 Reconnect,
                 Favorite,
                 Remove,
@@ -167,10 +193,10 @@ mod tests {
             for (left, right) in [
                 (Brand, Updates),
                 (Invite, Paste),
-                (Paste, Connect),
-                (NameLabel, Name),
-                (ShareStateText, Share),
-                (LocalHint, Revoke),
+                (NameShell, Connect),
+                (Connect, LocalPanel),
+                (Share, Copy),
+                (LibraryTitle, Recent),
                 (Recent, Favorites),
                 (Favorites, Grid),
                 (Grid, Rows),
@@ -187,16 +213,15 @@ mod tests {
     }
 
     #[test]
-    fn invite_and_device_list_use_the_extra_space_when_maximized() {
-        let restored = Layout::new(INITIAL_SIZE.0, INITIAL_SIZE.1);
-        let maximized = Layout::new(1365, 720);
+    fn maximized_dashboard_uses_a_centered_content_width_and_a_bounded_list() {
+        let large = Layout::new(1920, 1040);
+        let extra_wide = Layout::new(2560, 1440);
+        assert_eq!(large.rect(Slot::PageTitle), (400, 79, 1120, 37));
+        assert_eq!(extra_wide.rect(Slot::PageTitle), (720, 79, 1120, 37));
+        assert_eq!(large.rect(Slot::Devices).3, 244);
         assert_eq!(
-            maximized.rect(Slot::Invite).2 - restored.rect(Slot::Invite).2,
-            325
-        );
-        assert_eq!(
-            maximized.rect(Slot::Devices).3 - restored.rect(Slot::Devices).3,
-            88
+            large.rect(Slot::Devices).3,
+            extra_wide.rect(Slot::Devices).3
         );
     }
 }

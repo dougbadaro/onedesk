@@ -44,7 +44,7 @@ impl UpdatePanel {
             "Atualizações",
             Slot::UpdateTitle,
             section,
-            LabelTone::Text,
+            LabelTone::LocalText,
         )?;
         let versions = label(
             window,
@@ -52,7 +52,7 @@ impl UpdatePanel {
             "",
             Slot::UpdateVersions,
             body,
-            LabelTone::Muted,
+            LabelTone::LocalMuted,
         )?;
         let status = label(
             window,
@@ -60,9 +60,16 @@ impl UpdatePanel {
             "",
             Slot::UpdateState,
             strong,
-            LabelTone::Text,
+            LabelTone::LocalText,
         )?;
-        let hint = label(window, theme, "", Slot::UpdateHint, body, LabelTone::Muted)?;
+        let hint = label(
+            window,
+            theme,
+            "",
+            Slot::UpdateHint,
+            body,
+            LabelTone::LocalMuted,
+        )?;
         let later = button(
             window,
             theme,

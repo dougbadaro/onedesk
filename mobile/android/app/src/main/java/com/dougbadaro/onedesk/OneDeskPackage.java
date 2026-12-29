@@ -1,14 +1,15 @@
 package com.dougbadaro.onedesk;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
-import android.widget.Button;
 
 import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.BaseActivityEventListener;
+import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.WritableMap;
+import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.facebook.react.bridge.LifecycleEventListener;
 import com.facebook.react.bridge.NativeModule;
 import com.facebook.react.bridge.Promise;
@@ -37,12 +38,12 @@ public final class OneDeskPackage implements ReactPackage {
         private static final int VIEW_SCREEN = 204;
         private final SavedPc savedPc;
         private Promise pending;
-        private AlertDialog updateDialog;
-        private ApkUpdater updater;
+        private final ApkUpdater updater;
 
         OneDeskPlatform(ReactApplicationContext context) {
             super(context);
             savedPc = new SavedPc(context);
+            updater = new ApkUpdater(context, this::emitUpdate);
             context.addLifecycleEventListener(this);
             context.addActivityEventListener(new BaseActivityEventListener() {
                 @Override
@@ -103,27 +104,44 @@ public final class OneDeskPackage implements ReactPackage {
         }
 
         @ReactMethod
-        public void updates(Promise promise) {
+        public void checkUpdate(Promise promise) {
             withActivity(promise, activity -> {
-                if (updateDialog == null) {
-                    Button action = new Button(activity);
-                    action.setAllCaps(false);
-                    updater = new ApkUpdater(activity, action);
-                    updateDialog = new AlertDialog.Builder(activity)
-                            .setTitle("Atualizações")
-                            .setView(action)
-                            .setNegativeButton("Fechar", null)
-                            .create();
-                }
-                updateDialog.show();
                 updater.check();
+                promise.resolve(updateMap(updater.current()));
+            });
+        }
+
+        @ReactMethod
+        public void actOnUpdate(Promise promise) {
+            withActivity(promise, activity -> {
+                updater.act(activity);
                 promise.resolve(null);
             });
         }
 
+        private void emitUpdate(ApkUpdater.Offer offer) {
+            ReactApplicationContext context = getReactApplicationContext();
+            if (context.hasActiveReactInstance()) {
+                context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                        .emit("OneDeskUpdate", updateMap(offer));
+            }
+        }
+
+        private static WritableMap updateMap(ApkUpdater.Offer offer) {
+            if (offer == null) return null;
+            WritableMap result = Arguments.createMap();
+            result.putString("version", offer.versionName());
+            result.putString("stage", offer.stage.name());
+            result.putInt("progress", offer.progress);
+            if (offer.error != null) result.putString("error", offer.error);
+            return result;
+        }
+
         @Override
         public void onHostResume() {
-            if (updater != null) updater.resumeInstall();
+            Activity activity = getReactApplicationContext().getCurrentActivity();
+            if (activity != null) updater.resumeInstall(activity);
+            updater.check();
         }
 
         @Override
@@ -131,9 +149,6 @@ public final class OneDeskPackage implements ReactPackage {
 
         @Override
         public void onHostDestroy() {
-            if (updateDialog != null) updateDialog.dismiss();
-            updateDialog = null;
-            updater = null;
             if (pending != null) {
                 pending.resolve(null);
                 pending = null;

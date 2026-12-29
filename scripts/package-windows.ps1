@@ -14,12 +14,13 @@ if (-not $manifestVersion -or $manifestVersion.Matches[0].Groups[1].Value -ne $V
     throw "A versão $Version deve coincidir com Cargo.toml."
 }
 $binary = (Get-Item -LiteralPath $Executable).FullName
+$icon = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\assets\windows\onedesk.ico')).FullName
 $packDir = (New-Item -ItemType Directory -Force -Path (Join-Path $OutputDirectory 'app')).FullName
 $dist = (New-Item -ItemType Directory -Force -Path (Join-Path $OutputDirectory 'release')).FullName
 Copy-Item -LiteralPath $binary -Destination (Join-Path $packDir 'OneDesk.exe') -Force
 
 & $Vpk pack --packId $packageId --packVersion $Version --packDir $packDir --mainExe OneDesk.exe `
-    --packTitle OneDesk --outputDir $dist --delta None --shortcuts StartMenuRoot --runtime win-x64
+    --packTitle OneDesk --icon $icon --outputDir $dist --delta None --shortcuts StartMenuRoot --runtime win-x64
 if ($LASTEXITCODE -ne 0) { throw "Velopack falhou com código $LASTEXITCODE." }
 
 $stableSetup = Join-Path $dist 'OneDesk-Setup.exe'

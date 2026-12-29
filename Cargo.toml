@@ -1,6 +1,6 @@
 [package]
 name = "onedesk"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.91"
 
@@ -8,6 +8,9 @@ rust-version = "1.91"
 members = ["mobile/android/native", "mobile/ios/native"]
 default-members = ["."]
 resolver = "3"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 getrandom = "0.3"

@@ -15,7 +15,7 @@ mod layout;
 mod style;
 mod update_panel;
 use layout::{INITIAL_SIZE, Layout, Slot};
-use style::{ButtonTone, LabelTone, Theme};
+use style::{ButtonTone, LabelTone, LibrarySurface, Theme};
 use update_panel::UpdatePanel;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -42,7 +42,7 @@ pub fn run() -> Result<()> {
         style::bind_enter(&dashboard.list.handle, &dashboard.join)?,
     ];
     dashboard.window.set_visible(true);
-    dashboard.entered.set_focus();
+    dashboard.window.set_focus();
     nwg::dispatch_thread_events();
     for handler in enter_handlers {
         nwg::unbind_raw_event_handler(&handler)?;
@@ -66,6 +66,9 @@ struct Dashboard {
     favorite: nwg::Button,
     updates: UpdatePanel,
     empty_list: nwg::Label,
+    library_title: nwg::Label,
+    empty_title: nwg::Label,
+    library_surface: Rc<Cell<LibrarySurface>>,
     share_state: nwg::Label,
     join: nwg::Button,
     forget: nwg::Button,
@@ -97,37 +100,43 @@ impl Dashboard {
             .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 40, 700)?;
-        let section = font("Segoe UI", 23, 600)?;
-        let body = font("Segoe UI", 16, 400)?;
-        let strong = font("Segoe UI", 16, 600)?;
-        let mut theme = Theme::new(icon(include_bytes!("../mobile/assets/encontro.png"), 40)?);
+        let heading = font("Segoe UI", 30, 700)?;
+        let section = font("Segoe UI", 21, 650)?;
+        let body = font("Segoe UI", 17, 400)?;
+        let strong = font("Segoe UI", 17, 600)?;
+        let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
+        let mut theme = Theme::new(
+            icon(include_bytes!("../mobile/assets/encontro.png"), 40)?,
+            library_surface.clone(),
+        );
         use ButtonTone::{Primary, Quiet, Secondary};
-        use LabelTone::{
-            Accent, ConnectionText, Empty, FooterText, LocalMuted, LocalText, ToolbarText,
-        };
+        use LabelTone::{Accent, FooterText, LocalMuted, LocalText, Text, ToolbarText};
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
         let mut labels = vec![
             label("OneDesk", Brand, &section, ToolbarText)?,
-            label("Este dispositivo", LocalTitle, &strong, LocalText)?,
+            label("Acesso remoto", PageTitle, &heading, Text)?,
+            label("Conectar a um PC", ConnectTitle, &section, LocalText)?,
+            label("Compartilhar minha tela", LocalTitle, &section, LocalText)?,
             label(
-                "Compartilhe o convite completo com quem vai visualizar.",
+                "Envie o convite a quem vai visualizar sua tela.",
                 LocalHint,
                 &body,
                 LocalMuted,
             )?,
         ];
-        let share_state = label("", ShareStateText, &heading, Accent)?;
-        let empty_list = label("", Slot::Empty, &body, Empty)?;
+        let share_state = label("", ShareStateText, &strong, Accent)?;
+        let library_title = label("Computadores", LibraryTitle, &section, Text)?;
+        let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
+        let empty_list = label("", Slot::Empty, &body, LocalMuted)?;
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
 
         // Win32 uses the preceding static label as the accessible name of each edit.
         labels.push(label(
-            "Convite remoto",
+            "Convite do outro PC",
             InviteLabel,
             &strong,
-            ConnectionText,
+            LocalMuted,
         )?);
         let entered = input(
             &window,
@@ -137,29 +146,29 @@ impl Dashboard {
             512,
             &body,
         )?;
-        let paste = button(&window, &mut theme, "Colar", Paste, &strong, Secondary)?;
+        let paste = button(&window, &mut theme, "Colar", Paste, &strong, Quiet)?;
         labels.push(self::label(
             &window,
             &mut theme,
-            "Nome para salvar",
+            "Nome para salvar (opcional)",
             NameLabel,
-            &strong,
-            ToolbarText,
+            &body,
+            LocalMuted,
         )?);
         let name = input(&window, &mut theme, "Ex.: PC da loja", Name, 60, &body)?;
 
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
-        let connect = button("Conectar e salvar", Connect, Primary)?;
-        let share = button("Iniciar compartilhamento", Share, Secondary)?;
-        let copy = button("Copiar convite", Copy, Secondary)?;
+        let connect = button("Conectar", Connect, Primary)?;
+        let share = button("Iniciar compartilhamento", Share, Primary)?;
+        let copy = button("Copiar", Copy, Secondary)?;
         let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
-        let recent = button("Recentes", Recent, Secondary)?;
-        let favorites = button("Favoritos", Favorites, Secondary)?;
-        let grid = button("Grade", Grid, Secondary)?;
-        let rows = button("Lista", Rows, Secondary)?;
+        let recent = button("Recentes", Recent, Quiet)?;
+        let favorites = button("Favoritos", Favorites, Quiet)?;
+        let grid = button("Grade", Grid, Quiet)?;
+        let rows = button("Lista", Rows, Quiet)?;
         let favorite = button("Favoritar", Favorite, Quiet)?;
 
         let mut list = nwg::ListView::default();
@@ -216,6 +225,9 @@ impl Dashboard {
             favorite,
             updates,
             empty_list,
+            library_title,
+            empty_title,
+            library_surface,
             share_state,
             status,
             notice,
@@ -533,44 +545,63 @@ impl Dashboard {
     fn refresh_library_visibility(&self) {
         let visible = !self.updates.open();
         let empty = self.visible_devices.borrow().is_empty();
+        self.library_surface.set(if !visible {
+            LibrarySurface::Updates
+        } else if empty {
+            LibrarySurface::Empty
+        } else {
+            LibrarySurface::Devices
+        });
+        self.library_title.set_visible(visible);
+        for button in [&self.recent, &self.favorites] {
+            button.set_visible(visible);
+        }
         for button in [
-            &self.recent,
-            &self.favorites,
             &self.grid,
             &self.rows,
             &self.join,
             &self.favorite,
             &self.forget,
         ] {
-            button.set_visible(visible);
+            button.set_visible(visible && !empty);
         }
         self.recent.set_text(if self.favorites_only.get() {
             "Recentes"
         } else {
-            "● Recentes"
+            "• Recentes"
         });
         self.favorites.set_text(if self.favorites_only.get() {
-            "● Favoritos"
+            "• Favoritos"
         } else {
             "Favoritos"
         });
         self.grid.set_text(if self.grid_mode.get() {
-            "● Grade"
+            "• Grade"
         } else {
             "Grade"
         });
         self.rows.set_text(if self.grid_mode.get() {
             "Lista"
         } else {
-            "● Lista"
+            "• Lista"
         });
         self.list.set_visible(visible && !empty);
+        self.empty_title.set_visible(visible && empty);
         self.empty_list.set_visible(visible && empty);
-        self.empty_list.set_text(if self.favorites_only.get() {
-            "Nenhum computador nos favoritos."
+        let (title, hint) = if self.favorites_only.get() {
+            (
+                "Nenhum favorito",
+                "Marque um computador como favorito na lista de recentes.",
+            )
         } else {
-            "Conecte por convite para salvar o primeiro computador."
-        });
+            (
+                "Nenhum computador salvo",
+                "Seu primeiro PC aparece aqui depois de conectar.",
+            )
+        };
+        self.empty_title.set_text(title);
+        self.empty_list.set_text(hint);
+        style::invalidate(&self.window);
     }
 
     fn refresh_buttons(&self) {
@@ -603,11 +634,11 @@ impl Dashboard {
         );
         self.updates.refresh(busy);
         self.share_state.set_text(if invite_ready {
-            "Convite pronto"
+            "Compartilhamento ativo"
         } else if sharing {
             "Preparando convite…"
         } else {
-            "Sem convite ativo"
+            "Compartilhamento desligado"
         });
     }
 }
@@ -633,18 +664,13 @@ fn label(
 ) -> Result<nwg::Label> {
     let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Label::default();
-    let mut builder = nwg::Label::builder()
+    let builder = nwg::Label::builder()
         .parent(parent)
         .text(text)
         .position((x, y))
         .size((width, height))
         .background_color(theme.label_padding(tone))
         .font(Some(font));
-    if matches!(tone, LabelTone::Empty) {
-        builder = builder
-            .h_align(nwg::HTextAlign::Center)
-            .v_align(nwg::VTextAlign::Center);
-    }
     builder.build(&mut control)?;
     theme.label(&control, tone);
     theme.place(&control.handle, slot);
@@ -686,12 +712,13 @@ fn input(
     nwg::TextInput::builder()
         .parent(parent)
         .placeholder_text(Some(placeholder))
+        .background_color(style::input_padding())
         .position((x, y))
         .size((width, height))
-        .background_color(style::input_padding())
         .font(Some(font))
         .limit(limit)
         .build(&mut control)?;
+    style::flatten_input(&control, placeholder);
     theme.place(&control.handle, slot);
     Ok(control)
 }
@@ -713,7 +740,7 @@ fn device_icons(size: i32) -> Result<nwg::ImageList> {
         .initial(1)
         .build(&mut images)?;
     images.add_icon(&icon(
-        include_bytes!("dashboard/computador.png"),
+        include_bytes!("../mobile/assets/computador.png"),
         size as u32,
     )?);
     Ok(images)

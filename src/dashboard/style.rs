@@ -1,33 +1,36 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::{mem::size_of, ptr::null_mut};
 
 use native_windows_gui as nwg;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreatePen, CreateSolidBrush, DC_BRUSH, DC_PEN, DT_CENTER,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect,
-    FrameRect, GetStockObject, GetSysColor, GetSysColorBrush, HBRUSH, HDC, InvalidateRect,
-    PS_SOLID, PolyBezier, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode,
-    SetDCBrushColor, SetDCPenColor, SetTextColor, TRANSPARENT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DC_BRUSH, DC_PEN, DT_CENTER, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect, FrameRect,
+    GetStockObject, GetSysColor, GetSysColorBrush, HBRUSH, HDC, InvalidateRect, RestoreDC,
+    RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor,
+    SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, LVM_SETCOLUMNWIDTH, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVS_SHAREIMAGELISTS,
-    ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    DRAWITEMSTRUCT, EM_SETCUEBANNER, LVM_SETCOLUMNWIDTH, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
+    LVS_SHAREIMAGELISTS, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, SetWindowTheme,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, BeginDeferWindowPos, DI_NORMAL, DLGC_WANTALLKEYS,
-    DeferWindowPos, DrawIconEx, EndDeferWindowPos, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
-    GetWindowTextW, MINMAXINFO, SIZE_MINIMIZED, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetWindowLongPtrW, SystemParametersInfoW, WM_CHAR, WM_CTLCOLOREDIT,
+    DeferWindowPos, DrawIconEx, EndDeferWindowPos, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
+    GetWindowLongPtrW, GetWindowTextW, MINMAXINFO, SIZE_MINIMIZED, SPI_GETHIGHCONTRAST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_CHAR, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
-    WS_OVERLAPPEDWINDOW,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WS_BORDER,
+    WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_OVERLAPPEDWINDOW,
 };
 
 use super::layout::{Layout, MIN_SIZE, Slot};
@@ -38,26 +41,23 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 
 const BACKGROUND: COLORREF = rgb(16, 13, 21);
 const TOOLBAR: COLORREF = rgb(26, 20, 34);
-const PANEL: COLORREF = rgb(26, 20, 34);
-const FIELD: COLORREF = rgb(33, 26, 48);
+const PANEL: COLORREF = rgb(27, 21, 38);
+const FIELD: COLORREF = rgb(36, 27, 50);
 const TEXT: COLORREF = rgb(245, 241, 248);
 const MUTED: COLORREF = rgb(188, 177, 203);
-const BORDER: COLORREF = rgb(57, 46, 76);
-const PRIMARY: COLORREF = rgb(62, 50, 130);
-const ACCENT: COLORREF = rgb(200, 193, 255);
+const BORDER: COLORREF = rgb(58, 46, 77);
+const PRIMARY: COLORREF = rgb(85, 67, 149);
+const ACCENT: COLORREF = rgb(213, 202, 255);
 const TINT: COLORREF = rgb(52, 39, 76);
 
 #[derive(Clone, Copy)]
 pub(super) enum LabelTone {
     ToolbarText,
-    ConnectionText,
     LocalText,
     LocalMuted,
     Text,
-    Muted,
     FooterText,
     Accent,
-    Empty,
 }
 
 #[derive(Clone, Copy)]
@@ -67,32 +67,37 @@ pub(super) enum ButtonTone {
     Quiet,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum LibrarySurface {
+    Empty,
+    Devices,
+    Updates,
+}
+
 pub(super) struct Theme {
     controls: Vec<(HWND, Slot)>,
     labels: Vec<(HWND, LabelTone)>,
     buttons: Vec<(HWND, ButtonTone)>,
     canvas: Brush,
     toolbar: Brush,
-    connection: Brush,
+    library: Rc<Cell<LibrarySurface>>,
     panel: Brush,
     field: Brush,
     mark: nwg::Icon,
-    divider: Brush,
 }
 
 impl Theme {
-    pub(super) fn new(mark: nwg::Icon) -> Self {
+    pub(super) fn new(mark: nwg::Icon, library: Rc<Cell<LibrarySurface>>) -> Self {
         Self {
             controls: Vec::new(),
             labels: Vec::new(),
             buttons: Vec::new(),
             canvas: Brush::new(BACKGROUND),
             toolbar: Brush::new(TOOLBAR),
-            connection: Brush::new(BACKGROUND),
+            library,
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
             mark,
-            divider: Brush::new(BORDER),
         }
     }
 
@@ -152,18 +157,8 @@ impl Theme {
                         .find(|(id, _)| *id == item.hwndItem)
                         .map(|(_, slot)| match slot {
                             Slot::Updates | Slot::Stop => TOOLBAR,
-
-                            Slot::Paste
-                            | Slot::Connect
-                            | Slot::Recent
-                            | Slot::Favorites
-                            | Slot::Grid
-                            | Slot::Rows
-                            | Slot::Reconnect
-                            | Slot::Favorite
-                            | Slot::Remove
-                            | Slot::UpdateAction
-                            | Slot::UpdateLater => BACKGROUND,
+                            Slot::Paste => FIELD,
+                            Slot::Recent | Slot::Favorites | Slot::Grid | Slot::Rows => BACKGROUND,
                             _ => PANEL,
                         })
                         .unwrap_or(PANEL);
@@ -230,30 +225,30 @@ impl Theme {
     fn background(&self, window: HWND, dc: HDC) {
         let metrics = Metrics::new(window);
         if high_contrast() {
-            unsafe { FillRect(dc, &metrics.client, GetSysColorBrush(COLOR_WINDOW)) };
+            unsafe {
+                FillRect(dc, &metrics.client, GetSysColorBrush(COLOR_WINDOW));
+                for slot in [Slot::InviteShell, Slot::NameShell] {
+                    FrameRect(dc, &metrics.rect(slot), GetSysColorBrush(COLOR_WINDOWTEXT));
+                }
+            }
             return;
         }
         unsafe {
             FillRect(dc, &metrics.client, self.canvas.handle);
             FillRect(dc, &metrics.rect(Slot::Toolbar), self.toolbar.handle);
-            FillRect(
-                dc,
-                &metrics.rect(Slot::ConnectionBar),
-                self.connection.handle,
-            );
-
-            FillRect(dc, &metrics.rect(Slot::DevicesPanel), self.canvas.handle);
-            FillRect(dc, &metrics.rect(Slot::DevicesDivider), self.divider.handle);
             FillRect(dc, &metrics.rect(Slot::Footer), self.toolbar.handle);
         }
-        rounded_surface(
-            dc,
-            &metrics.rect(Slot::LocalPanel),
-            metrics.pixels(22),
-            PANEL,
-            BORDER,
-        );
-        draw_watermark(dc, &metrics);
+        let library = match self.library.get() {
+            LibrarySurface::Empty => Slot::EmptyPanel,
+            LibrarySurface::Devices => Slot::DevicesPanel,
+            LibrarySurface::Updates => Slot::UpdateSurface,
+        };
+        for slot in [Slot::ConnectionBar, Slot::LocalPanel, library] {
+            rounded_surface(dc, &metrics.rect(slot), metrics.pixels(24), PANEL, BORDER);
+        }
+        for slot in [Slot::InviteShell, Slot::NameShell] {
+            rounded_surface(dc, &metrics.rect(slot), metrics.pixels(15), FIELD, BORDER);
+        }
         let mark = metrics.rect(Slot::Mark);
         unsafe {
             DrawIconEx(
@@ -294,14 +289,11 @@ impl Theme {
     fn label_palette(&self, tone: LabelTone) -> (COLORREF, &Brush) {
         match tone {
             LabelTone::ToolbarText => (TEXT, &self.toolbar),
-            LabelTone::ConnectionText => (TEXT, &self.connection),
             LabelTone::LocalText => (TEXT, &self.panel),
             LabelTone::LocalMuted => (MUTED, &self.panel),
             LabelTone::Text => (TEXT, &self.canvas),
-            LabelTone::Muted => (MUTED, &self.canvas),
             LabelTone::FooterText => (MUTED, &self.toolbar),
             LabelTone::Accent => (ACCENT, &self.panel),
-            LabelTone::Empty => (MUTED, &self.field),
         }
     }
 }
@@ -314,8 +306,42 @@ pub(super) fn share_image_lists(list: &nwg::ListView) {
     }
 }
 
+pub(super) fn flatten_input(input: &nwg::TextInput, placeholder: &str) {
+    let hwnd = input.handle.hwnd().unwrap().cast();
+    let hint: Vec<_> = placeholder
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let no_theme = [0u16];
+        SetWindowTheme(hwnd, no_theme.as_ptr(), no_theme.as_ptr());
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_BORDER as isize));
+        let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            extended & !((WS_EX_CLIENTEDGE | WS_EX_STATICEDGE) as isize),
+        );
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        SendMessageW(hwnd, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
+    }
+}
+
 pub(super) fn input_padding() -> Option<[u8; 3]> {
     padding_color(FIELD)
+}
+
+pub(super) fn invalidate(window: &nwg::Window) {
+    unsafe { InvalidateRect(window.handle.hwnd().unwrap().cast(), std::ptr::null(), 1) };
 }
 
 fn padding_color(color: COLORREF) -> Option<[u8; 3]> {
@@ -477,7 +503,13 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
         let paper = Brush::new(surface);
         unsafe { FillRect(dc, &rect, paper.handle) };
         let outline = if focus { ACCENT } else { outline };
-        rounded_surface(dc, &rect, (rect.bottom - rect.top) / 4, background, outline);
+        rounded_surface(
+            dc,
+            &rect,
+            (rect.bottom - rect.top) * 3 / 5,
+            background,
+            outline,
+        );
     }
     unsafe {
         let saved = SaveDC(dc);
@@ -507,35 +539,6 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
             DrawFocusRect(dc, &rect);
         }
         RestoreDC(dc, saved);
-    }
-}
-
-fn draw_watermark(dc: HDC, metrics: &Metrics) {
-    let hero = metrics.rect(Slot::LocalPanel);
-    let origin = (
-        hero.right - metrics.pixels(410),
-        hero.top + metrics.pixels(4),
-    );
-    let size = metrics.pixels(128);
-    let point = |x: i32, y: i32| POINT {
-        x: origin.0 + x * size / 48,
-        y: origin.1 + y * size / 48,
-    };
-    let paths = [
-        [point(21, 11), point(5, 9), point(5, 33), point(21, 31)],
-        [point(27, 17), point(43, 15), point(43, 39), point(27, 37)],
-        [point(24, 11), point(24, 19), point(24, 29), point(24, 37)],
-    ];
-    unsafe {
-        let pen = CreatePen(PS_SOLID, metrics.pixels(3), rgb(40, 31, 58));
-        if !pen.is_null() {
-            let old = SelectObject(dc, pen);
-            for path in paths {
-                PolyBezier(dc, path.as_ptr(), path.len() as u32);
-            }
-            SelectObject(dc, old);
-            DeleteObject(pen);
-        }
     }
 }
 
