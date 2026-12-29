@@ -19,7 +19,12 @@ fn legacy_menu_can_still_be_opened_explicitly() {
         .write_all(b"1\nendereco-invalido\n0\n")
         .unwrap();
     let output = process.wait_with_output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "OneDesk --menu terminou com {}. stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let menu = String::from_utf8(output.stdout).unwrap();
     assert!(menu.contains("1. Compartilhar minha tela"), "{menu}");
     assert!(menu.contains("2. Visualizar outro PC"), "{menu}");
@@ -37,7 +42,12 @@ fn help_keeps_the_documented_commands_available() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "OneDesk --help terminou com {}. stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("onedesk host") && help.contains("onedesk view"));
 }

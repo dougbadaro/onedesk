@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -7,13 +9,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use minifb::{Key, MouseButton, Window, WindowOptions};
+use native_windows_gui as nwg;
 use onedesk::{internet::ControlStream, protocol::Frame};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, VK_F6, VK_F8, VK_F9,
 };
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::control_wire::{Event, GREETING, RESPONSE};
@@ -78,7 +80,7 @@ impl Viewer {
     }
 
     pub(super) fn active(&self) -> bool {
-        self.hook.state.enabled
+        self.hook.state.borrow().enabled
     }
 
     pub(super) fn toggle(&mut self) {
@@ -107,10 +109,13 @@ impl Viewer {
         if let Some(session) = self.session.take() {
             session.state.store(ENDED, Ordering::Release);
         }
-        self.hook.state.enabled = false;
-        self.hook.state.events.clear();
-        self.hook.state.overflow = false;
-        self.hook.state.buttons = 0;
+        {
+            let mut capture = self.hook.state.borrow_mut();
+            capture.enabled = false;
+            capture.events.clear();
+            capture.overflow = false;
+            capture.buttons = 0;
+        }
         unsafe {
             ReleaseCapture();
         }
@@ -123,27 +128,32 @@ impl Viewer {
         mut report: Option<&mut Report>,
         route: u8,
     ) -> io::Result<()> {
-        self.hook.state.dimensions = (frame.width, frame.height);
+        self.hook.state.borrow_mut().dimensions = (frame.width, frame.height);
         if report.is_none() {
             self.probes.clear();
         }
         if let Some(session) = self.session.as_ref() {
             let state = session.state.load(Ordering::Acquire);
-            if self.hook.state.overflow {
+            let overflow = self.hook.state.borrow().overflow;
+            if overflow {
                 self.end("Fila de controle cheia · F6 Solicitar");
             } else if state == ENDED {
                 self.end("Controle indisponível ou encerrado · F6 Solicitar");
             } else if state == ENABLED {
-                self.hook.state.enabled = true;
                 self.label = "Controle ativo · F6 Liberar";
-                if let Err(label) = feed(
-                    session,
-                    &mut self.hook.state.events,
-                    frame,
-                    report.is_some(),
-                    &mut self.next,
-                    &mut self.probes,
-                ) {
+                let sent = {
+                    let mut capture = self.hook.state.borrow_mut();
+                    capture.enabled = true;
+                    feed(
+                        session,
+                        &mut capture.events,
+                        frame,
+                        report.is_some(),
+                        &mut self.next,
+                        &mut self.probes,
+                    )
+                };
+                if let Err(label) = sent {
                     self.end(label);
                 }
             }
@@ -320,8 +330,8 @@ fn connect(
 }
 
 struct Hook {
-    hwnd: HWND,
-    state: Box<Capture>,
+    handler: nwg::RawEventHandler,
+    state: Rc<RefCell<Capture>>,
 }
 #[derive(Default)]
 struct Capture {
@@ -334,41 +344,26 @@ struct Capture {
 
 impl Hook {
     fn new(window: &Window) -> io::Result<Self> {
-        let hwnd = window.get_window_handle().cast();
-        let mut state = Box::<Capture>::default();
-        // The pointer belongs to this window thread and remains stable until subclass removal.
-        if unsafe {
-            SetWindowSubclass(
-                hwnd,
-                Some(input),
-                15,
-                (&mut *state as *mut Capture) as usize,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { hwnd, state })
+        let handle = nwg::ControlHandle::Hwnd(window.get_window_handle().cast());
+        let state = Rc::<RefCell<Capture>>::default();
+        let capture = Rc::clone(&state);
+        let handler = nwg::bind_raw_event_handler(&handle, 0x10000, move |hwnd, msg, w, l| {
+            // SetCapture and ReleaseCapture can synchronously send a nested message.
+            let mut capture = capture.try_borrow_mut().ok()?;
+            input(hwnd.cast(), msg, w, l, &mut capture)
+        })
+        .map_err(io::Error::other)?;
+        Ok(Self { handler, state })
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        unsafe {
-            RemoveWindowSubclass(self.hwnd, Some(input), 15);
-        }
+        let _ = nwg::unbind_raw_event_handler(&self.handler);
     }
 }
 
-unsafe extern "system" fn input(
-    hwnd: HWND,
-    msg: u32,
-    w: WPARAM,
-    l: LPARAM,
-    _: usize,
-    state: usize,
-) -> LRESULT {
-    let state = unsafe { &mut *(state as *mut Capture) };
+fn input(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, state: &mut Capture) -> Option<LRESULT> {
     if state.enabled {
         match msg {
             WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED
@@ -394,7 +389,7 @@ unsafe extern "system" fn input(
                         down: matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
                     });
                 }
-                return 0;
+                return Some(0);
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
             | WM_MBUTTONUP | WM_MOUSEMOVE | WM_MOUSEWHEEL => {
@@ -451,7 +446,7 @@ unsafe extern "system" fn input(
             _ => {}
         }
     }
-    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+    None
 }
 
 impl Capture {
