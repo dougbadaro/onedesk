@@ -1,0 +1,199 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use onedesk::internet::LatencyReading;
+use onedesk::protocol::ReceivedFrame;
+
+pub(super) struct Report {
+    destination: BufWriter<File>,
+    started: Instant,
+    last_flush: Instant,
+    last_window: Option<u32>,
+}
+
+const HEADER: &str = concat!(
+    "type,elapsed_ms,sequence,requested_profile,codec,route,width,height,bytes,tiles,",
+    "read_decode_us,decode_us,submit_us,ack_mean_ms,ack_p50_ms,ack_p95_ms,prepare_ms,",
+    "rtt_ms,window_frames,zoom_1to1,integrity,android_sdk\n"
+);
+
+fn directory() -> io::Result<PathBuf> {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| io::Error::other("Pasta de dados do Windows indisponível"))?;
+    let path = PathBuf::from(root)
+        .join("OneDesk.DougBadaro-data")
+        .join("diagnosticos");
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+pub(super) fn open_directory() -> io::Result<()> {
+    Command::new("explorer.exe").arg(directory()?).spawn()?;
+    Ok(())
+}
+
+impl Report {
+    pub(super) fn start() -> io::Result<Self> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis();
+        let path = directory()?.join(format!(
+            "OneDesk-Windows-{stamp}-{}.csv",
+            std::process::id()
+        ));
+        let destination = OpenOptions::new().write(true).create_new(true).open(path)?;
+        Self::create(destination)
+    }
+
+    fn create(file: File) -> io::Result<Self> {
+        let mut destination = BufWriter::new(file);
+        destination.write_all(HEADER.as_bytes())?;
+        destination.flush()?;
+        let started = Instant::now();
+        Ok(Self {
+            destination,
+            started,
+            last_flush: started,
+            last_window: None,
+        })
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.started.elapsed() >= Duration::from_secs(60)
+    }
+
+    pub(super) fn frame(
+        &mut self,
+        frame: &ReceivedFrame,
+        route: u8,
+        requested_profile: u8,
+        read_time: Duration,
+        submit_time: Duration,
+    ) -> io::Result<()> {
+        let (codec, integrity) = match frame.native_tiles {
+            Some(_) if frame.native_full => ("native_full", "crc32_ok"),
+            Some(_) => ("native_delta", "crc32_ok"),
+            None => ("legacy", "n/a"),
+        };
+        let pixels = &frame.frame;
+        writeln!(
+            self.destination,
+            "frame,{},{},{requested_profile},{codec},{route},{},{},{},{},{},{},{},,,,,,,0,{integrity},",
+            self.started.elapsed().as_millis(),
+            pixels.sequence,
+            pixels.width,
+            pixels.height,
+            frame.wire_bytes,
+            frame.native_tiles.map_or(-1, |value| value as isize),
+            read_time.as_micros(),
+            frame.decode_time.as_micros(),
+            submit_time.as_micros(),
+        )
+    }
+
+    pub(super) fn window(
+        &mut self,
+        reading: LatencyReading,
+        route: u8,
+        requested_profile: u8,
+    ) -> io::Result<()> {
+        let Some(window) = reading.window else {
+            return Ok(());
+        };
+        if self.last_window == Some(reading.sequence)
+            || (reading.sequence == 1 && window.frames == 1)
+        {
+            return Ok(());
+        }
+        self.last_window = Some(reading.sequence);
+        writeln!(
+            self.destination,
+            "window,{},{},{requested_profile},,{route},,,,,,,,{},{},{},{},{},{},,,",
+            self.started.elapsed().as_millis(),
+            reading.sequence,
+            reading.millis,
+            window.median_millis,
+            window.p95_millis,
+            reading.preparation_millis.map_or(-1, i64::from),
+            reading.rtt_millis.map_or(-1, i64::from),
+            window.frames,
+        )
+    }
+
+    pub(super) fn flush_periodically(&mut self) -> io::Result<()> {
+        if self.last_flush.elapsed() >= Duration::from_secs(1) {
+            self.destination.flush()?;
+            self.last_flush = Instant::now();
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> io::Result<()> {
+        self.destination.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onedesk::{internet::LatencyWindow, protocol::Frame};
+
+    #[test]
+    fn windows_report_matches_android_csv_columns() {
+        let path =
+            std::env::temp_dir().join(format!("onedesk-report-schema-{}.csv", std::process::id()));
+        let mut report = Report::create(File::create(&path).unwrap()).unwrap();
+        report
+            .frame(
+                &ReceivedFrame {
+                    frame: Frame {
+                        sequence: 2,
+                        width: 1920,
+                        height: 1080,
+                        pixels: vec![],
+                    },
+                    native_tiles: Some(3),
+                    native_full: false,
+                    wire_bytes: 900,
+                    decode_time: Duration::from_micros(200),
+                },
+                1,
+                4,
+                Duration::from_micros(400),
+                Duration::from_micros(20),
+            )
+            .unwrap();
+        let reading = LatencyReading {
+            sequence: 2,
+            millis: 54,
+            is_mean: true,
+            preparation_millis: Some(4),
+            rtt_millis: Some(13),
+            window: Some(LatencyWindow {
+                median_millis: 50,
+                p95_millis: 60,
+                frames: 2,
+            }),
+        };
+        report.window(reading, 1, 4).unwrap();
+        report.window(reading, 1, 4).unwrap();
+        report.finish().unwrap();
+        let file = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let lines: Vec<_> = file
+            .lines()
+            .map(|line| line.split(',').collect::<Vec<_>>())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| line.len() == 22));
+        assert_eq!(
+            &lines[1][2..10],
+            ["2", "4", "native_delta", "1", "1920", "1080", "900", "3"]
+        );
+        assert_eq!(&lines[2][13..19], ["54", "50", "60", "4", "13", "2"]);
+    }
+}

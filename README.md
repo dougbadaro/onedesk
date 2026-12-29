@@ -14,9 +14,7 @@ O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/late
 
 No Android, a tela inicial oferece **Baixar** quando existe uma versão nova. Quando o arquivo estiver verificado, aparece **Instalar**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
 
-O [workflow de iPhone e iPad](https://github.com/dougbadaro/onedesk/actions/workflows/ios-simulator.yml) gera um aplicativo para o simulador da Apple. A distribuição em dispositivos físicos precisa de assinatura Apple e de uma build no App Store Connect para o TestFlight.
-
-O Windows fica na raiz e o app React Native para Android, iPhone e iPad fica em [mobile/](mobile/). Os dois reaproveitam o protocolo Rust da raiz. A tela mobile passa a duas colunas em janelas largas e mantém os mesmos tamanhos de texto e botões.
+O Windows fica na raiz e o app React Native para Android fica em [mobile/](mobile/). Os dois reaproveitam o protocolo Rust da raiz. A tela mobile passa a duas colunas em janelas largas e mantém os mesmos tamanhos de texto e botões.
 
 ## Compilar
 
@@ -55,7 +53,9 @@ Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único 
 
 Atualize Windows e Android e reconecte. O Android solicita **Nativo sem perdas** por padrão. Toque em **Dados da sessão** ou no indicador de latência e abra **Imagem** para escolher o perfil ou alternar o zoom **1:1**. No zoom 1:1, arraste a imagem para ver outras partes da tela. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG.
 
-No mesmo painel, abra **Modo teste → Iniciar teste**, use a sessão por até 60 segundos e volte a **Modo teste → Salvar CSV**. O arquivo contém métricas de quadros e de janelas de latência, sem imagens, convites ou endereços de rede. Rode `python scripts/analyze-diagnostic.py OneDesk-diagnostico.csv` para resumir integridade, tráfego, ritmo de quadros e tempos. A confirmação do quadro inclui a volta do tablet ao PC. Para avaliar o limite de 20 ms, compare sessões separadas na mesma rede e em redes diferentes, repetindo a mesma atividade.
+No Android, abra **Modo teste → Iniciar teste**, use a sessão por até 60 segundos e volte a **Modo teste → Salvar CSV**. No Windows, conecte pelo convite e pressione **F8** na janela que recebe a imagem. Outro **F8** encerra a coleta antes dos 60 segundos. O CSV é salvo automaticamente e **F9** abre a pasta de relatórios.
+
+O relatório contém métricas de quadros e de latência, sem imagens, convites ou endereços de rede. Rode `python scripts/analyze-diagnostic.py OneDesk-diagnostico.csv` para resumir integridade, tráfego, ritmo de quadros e tempos. A confirmação do quadro inclui a volta do visualizador ao PC transmissor. Para avaliar o limite de 20 ms, compare sessões separadas na mesma rede e em redes diferentes, repetindo a mesma atividade.
 
 ## Medir a latência
 

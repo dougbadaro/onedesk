@@ -1,11 +1,11 @@
 [package]
 name = "onedesk"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 rust-version = "1.91"
 
 [workspace]
-members = ["mobile/android/native", "mobile/ios/native"]
+members = ["mobile/android/native"]
 default-members = ["."]
 resolver = "3"
 

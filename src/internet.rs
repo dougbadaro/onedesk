@@ -392,11 +392,12 @@ impl InternetStream {
     }
 
     pub fn is_direct(&self) -> Option<bool> {
-        self.connection
-            .paths()
-            .iter()
-            .find(|path| path.is_selected())
-            .map(|path| path.is_ip())
+        selected_ip_path(&self.connection)
+    }
+
+    pub fn route_reader(&self) -> impl Fn() -> Option<bool> + use<> {
+        let connection = self.connection.clone();
+        move || selected_ip_path(&connection)
     }
 
     pub fn is_relay_only(&self) -> bool {
@@ -408,6 +409,14 @@ impl InternetStream {
         let connection = self.connection.clone();
         move || connection.close(0u32.into(), b"closed")
     }
+}
+
+fn selected_ip_path(connection: &Connection) -> Option<bool> {
+    connection
+        .paths()
+        .iter()
+        .find(|path| path.is_selected())
+        .map(|path| path.is_ip())
 }
 
 #[derive(Default)]

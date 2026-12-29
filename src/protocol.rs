@@ -213,9 +213,20 @@ pub fn write_capture_error(writer: &mut impl Write, message: &str) -> io::Result
 }
 
 pub fn wait_for_first_frame(reader: &mut impl Read) -> io::Result<Frame> {
+    wait_for_frame(|| read_frame(reader))
+}
+
+pub fn wait_for_first_viewer_frame(
+    reader: &mut impl Read,
+    native: &mut NativeDecoder,
+) -> io::Result<ReceivedFrame> {
+    wait_for_frame(|| read_viewer_frame(reader, native))
+}
+
+fn wait_for_frame<T>(mut read: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        match read_frame(reader) {
+        match read() {
             Ok(Some(frame)) => return Ok(frame),
             Ok(None) if Instant::now() < deadline => continue,
             Ok(None) => {

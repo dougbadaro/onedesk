@@ -6,12 +6,14 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use minifb::{Key, ScaleMode, Window, WindowOptions};
+use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
 use onedesk::internet::{FrameLatency, Internet, Latency, VideoPreference};
-use onedesk::protocol::{self, Frame};
+use onedesk::protocol::{self, NativeDecoder};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
 use crate::capture::DesktopCapture;
+
+mod diagnostics;
 
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
 const DEFAULT_PORT: u16 = 47777;
@@ -197,8 +199,13 @@ fn view_online(saved_route: bool) -> Result<()> {
         connection.connect(&invitation)?
     };
     let close = stream.closer();
-    let latency = stream.watch_latency();
-    let result = display(stream, close, latency);
+    let network = ViewerNetwork {
+        latency: stream.watch_latency(),
+        profile: Box::new(stream.profile_sender()),
+        route: Box::new(stream.route_reader()),
+    };
+    (network.profile)(NATIVE_PROFILE);
+    let result = display(stream, close, Some(network));
     connection.close();
     result
 }
@@ -390,19 +397,29 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
         move || {
             let _ = shutdown.shutdown(Shutdown::Both);
         },
-        Latency::default(),
+        None,
     )
+}
+
+const NATIVE_PROFILE: u8 = 4;
+
+struct ViewerNetwork {
+    latency: Latency,
+    profile: Box<dyn Fn(u8)>,
+    route: Box<dyn Fn() -> Option<bool>>,
 }
 
 fn display(
     mut stream: impl Read + Write + Send + 'static,
     close: impl FnOnce(),
-    latency: Latency,
+    network: Option<ViewerNetwork>,
 ) -> Result<()> {
     println!("Aguardando o primeiro quadro do transmissor...");
-    let first = protocol::wait_for_first_frame(&mut stream).inspect_err(|error| {
-        protocol::acknowledge_capture_error(&mut stream, error);
-    })?;
+    let mut native = NativeDecoder::default();
+    let first =
+        protocol::wait_for_first_viewer_frame(&mut stream, &mut native).inspect_err(|error| {
+            protocol::acknowledge_capture_error(&mut stream, error);
+        })?;
     // The Windows backend retains the last buffer pointer for later WM_PAINT events.
     let mut displayed = first;
     let mut window = Window::new(
@@ -416,15 +433,20 @@ fn display(
         },
     )?;
     window.set_target_fps(0);
-    window.update_with_buffer(&displayed.pixels, displayed.width, displayed.height)?;
-    protocol::write_ack(&mut stream, displayed.sequence)?;
+    window.update_with_buffer(
+        &displayed.frame.pixels,
+        displayed.frame.width,
+        displayed.frame.height,
+    )?;
+    protocol::write_ack(&mut stream, displayed.frame.sequence)?;
     println!("Tela conectada.");
 
-    let (frame_sender, frames) = sync_channel::<Frame>(0);
+    let (frame_sender, frames) = sync_channel(0);
     let (ack_sender, acks) = sync_channel::<u32>(1);
     let receiver = thread::spawn(move || -> Result<()> {
         loop {
-            let frame = match protocol::read_frame(&mut stream) {
+            let reading = Instant::now();
+            let frame = match protocol::read_viewer_frame(&mut stream, &mut native) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => continue,
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
@@ -433,7 +455,7 @@ fn display(
                     return Err(error.into());
                 }
             };
-            if frame_sender.send(frame).is_err() {
+            if frame_sender.send((frame, reading.elapsed())).is_err() {
                 return Ok(());
             }
             let Ok(sequence) = acks.recv() else {
@@ -445,27 +467,95 @@ fn display(
 
     let mut source_closed = false;
     let mut display = Ok(());
-    let mut displayed_latency = None;
+    let profile = if network.is_some() { NATIVE_PROFILE } else { 0 };
+    let mut last_profile = Instant::now();
+    let mut report: Option<diagnostics::Report> = None;
+    let mut report_label = "";
+    let mut previous_caption = None;
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        let millis = latency.millis();
-        if millis != displayed_latency {
-            displayed_latency = millis;
-            let caption = millis.map_or_else(
-                || "OneDesk | Visualizador".to_owned(),
-                |value| format!("OneDesk | Visualizador · {value} ms"),
-            );
-            window.set_title(&caption);
+        let route = match network.as_ref().map_or(Some(true), |state| (state.route)()) {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        };
+        if let Some(network) = &network
+            && last_profile.elapsed() >= Duration::from_secs(3)
+        {
+            (network.profile)(profile);
+            last_profile = Instant::now();
+        }
+        let reading = network.as_ref().and_then(|state| state.latency.reading());
+        if window.is_key_pressed(Key::F9, KeyRepeat::No) && diagnostics::open_directory().is_err() {
+            report_label = " · Falha ao abrir a pasta";
+        }
+        let toggle = window.is_key_pressed(Key::F8, KeyRepeat::No);
+        if report
+            .as_ref()
+            .is_some_and(|active| active.expired() || toggle)
+        {
+            report_label = finish_report(report.take().unwrap());
+        } else if toggle {
+            match diagnostics::Report::start() {
+                Ok(active) => {
+                    report = Some(active);
+                    report_label = " · Gravando";
+                }
+                Err(_) => report_label = " · Falha ao criar CSV",
+            }
+        }
+        if let Some(active) = &mut report
+            && reading
+                .map_or(Ok(()), |reading| active.window(reading, route, profile))
+                .and_then(|()| active.flush_periodically())
+                .is_err()
+        {
+            report = None;
+            report_label = " · Falha ao gravar CSV";
+        }
+        let caption_state = (
+            route,
+            displayed.native_tiles.is_some(),
+            displayed.frame.width,
+            displayed.frame.height,
+            reading.map(|value| value.millis),
+            report_label,
+        );
+        if previous_caption != Some(caption_state) {
+            previous_caption = Some(caption_state);
+            let path = ["Conectado", "Direta", "Relay"][route as usize];
+            let mode = if caption_state.1 { " sem perdas" } else { "" };
+            let elapsed = caption_state
+                .4
+                .map_or_else(String::new, |value| format!(" · {value} ms"));
+            window.set_title(&format!(
+                "OneDesk · {path} · {}×{}{mode}{elapsed}{report_label} · F8 Teste · F9 Pasta",
+                caption_state.2, caption_state.3
+            ));
         }
         match frames.recv_timeout(Duration::from_millis(8)) {
-            Ok(frame) => {
-                display = window.update_with_buffer(&frame.pixels, frame.width, frame.height);
+            Ok((frame, read_time)) => {
+                let started = Instant::now();
+                display = window.update_with_buffer(
+                    &frame.frame.pixels,
+                    frame.frame.width,
+                    frame.frame.height,
+                );
+                let submit_time = started.elapsed();
                 if display.is_err() {
                     break;
                 }
-                let sequence = frame.sequence;
+                let sequence = frame.frame.sequence;
                 displayed = frame;
                 if ack_sender.send(sequence).is_err() {
                     break;
+                }
+                if let Some(active) = &mut report
+                    && active
+                        .frame(&displayed, route, profile, read_time, submit_time)
+                        .is_err()
+                {
+                    report = None;
+                    report_label = " · Falha ao gravar CSV";
                 }
             }
             Err(RecvTimeoutError::Timeout) => window.update(),
@@ -474,6 +564,9 @@ fn display(
                 break;
             }
         }
+    }
+    if let Some(active) = report {
+        let _ = finish_report(active);
     }
     drop(window);
     drop(displayed);
@@ -489,6 +582,14 @@ fn display(
         println!("O transmissor encerrou a sessão.");
     }
     Ok(())
+}
+
+fn finish_report(report: diagnostics::Report) -> &'static str {
+    if report.finish().is_ok() {
+        " · CSV salvo"
+    } else {
+        " · Falha ao finalizar CSV"
+    }
 }
 
 fn parse_code(input: &str) -> Result<[u8; CODE_LEN]> {
