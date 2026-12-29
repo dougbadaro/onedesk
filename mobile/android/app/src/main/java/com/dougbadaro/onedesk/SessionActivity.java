@@ -26,10 +26,12 @@ public final class SessionActivity extends Activity {
 
     private static native long nativeOpen(String invitation, boolean saved) throws IOException;
     private static native void nativeReceive(long handle, Viewer viewer) throws IOException;
+    private static native int nativeLatency(long handle);
     private static native void nativeInterrupt(long handle);
     private static native void nativeClose(long handle);
 
     private TextView sessionStatus;
+    private TextView latency;
     private ScreenView screen;
     private Viewer viewer;
     private SavedPc savedPc;
@@ -64,7 +66,16 @@ public final class SessionActivity extends Activity {
         sessionStatus.setTextColor(0xfff5f1f8);
         sessionStatus.setTextSize(16);
         sessionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        toolbar.addView(sessionStatus, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout sessionInfo = new LinearLayout(this);
+        sessionInfo.setOrientation(LinearLayout.VERTICAL);
+        sessionInfo.addView(sessionStatus);
+        latency = new TextView(this);
+        latency.setTextColor(0xffbcb1cb);
+        latency.setTextSize(12);
+        latency.setVisibility(View.GONE);
+        latency.setTooltipText("Tempo da captura até a confirmação, incluindo a volta da confirmação ao PC.");
+        sessionInfo.addView(latency);
+        toolbar.addView(sessionInfo, new LinearLayout.LayoutParams(0, -2, 1f));
         Button end = new Button(this);
         end.setText("Encerrar");
         end.setAllCaps(false);
@@ -90,6 +101,7 @@ public final class SessionActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         viewer = new Viewer(invite, saved);
         new Thread(viewer, "onedesk-viewer").start();
+        latency.postDelayed(refreshLatency, 500);
     }
 
     private int dp(int value) {
@@ -103,6 +115,7 @@ public final class SessionActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (latency != null) latency.removeCallbacks(refreshLatency);
         Viewer previous = viewer;
         viewer = null;
         if (previous != null) {
@@ -113,11 +126,25 @@ public final class SessionActivity extends Activity {
         super.onStop();
     }
 
+    private final Runnable refreshLatency = new Runnable() {
+        @Override public void run() {
+            Viewer active = viewer;
+            if (active == null) return;
+            int millis = nativeLatency(active.nativeHandle);
+            latency.setVisibility(millis < 0 ? View.GONE : View.VISIBLE);
+            if (millis >= 0) {
+                String value = getString(R.string.session_latency, millis);
+                if (!value.contentEquals(latency.getText())) latency.setText(value);
+            }
+            latency.postDelayed(this, 750);
+        }
+    };
+
     private final class Viewer implements Runnable {
         private final String text;
         private final boolean saved;
         private volatile boolean cancelled;
-        private long nativeHandle;
+        private volatile long nativeHandle;
         private int lastRoute = -1;
 
         Viewer(String text, boolean saved) {

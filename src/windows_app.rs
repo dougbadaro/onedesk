@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minifb::{Key, ScaleMode, Window, WindowOptions};
-use onedesk::internet::Internet;
+use onedesk::internet::{Internet, Latency};
 use onedesk::protocol::{self, Frame};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
@@ -152,7 +152,8 @@ fn dashboard_host() -> Result<()> {
     println!("{}", connection.invite_with_direct(&profile.code)?);
     connection.serve(&profile.code, |stream| {
         println!("Visualizador autorizado.");
-        match share_session(stream, true) {
+        let latency = stream.latency_sender();
+        match share_session(stream, true, latency) {
             ShareEnd::Capture(error) => Err(error.into()),
             ShareEnd::Connection(_) => {
                 println!("Aguardando nova conexão.");
@@ -170,7 +171,8 @@ fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
     println!("Aguardando o visualizador. Ctrl+C encerra o compartilhamento.");
     let stream = connection.accept(code)?;
     println!("Visualizador autorizado.");
-    share(stream, true)
+    let latency = stream.latency_sender();
+    share(stream, true, latency)
 }
 
 fn view_online(saved_route: bool) -> Result<()> {
@@ -193,7 +195,8 @@ fn view_online(saved_route: bool) -> Result<()> {
         connection.connect(&invitation)?
     };
     let close = stream.closer();
-    let result = display(stream, close);
+    let latency = stream.watch_latency();
+    let result = display(stream, close, latency);
     connection.close();
     result
 }
@@ -235,7 +238,7 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         }
     };
     drop(listener);
-    share(stream, false)
+    share(stream, false, |_, _| {})
 }
 
 enum ShareEnd {
@@ -243,8 +246,12 @@ enum ShareEnd {
     Connection(io::Error),
 }
 
-fn share(stream: impl Read + Write, internet: bool) -> Result<()> {
-    match share_session(stream, internet) {
+fn share(
+    stream: impl Read + Write,
+    internet: bool,
+    latency: impl FnMut(u32, Duration),
+) -> Result<()> {
+    match share_session(stream, internet, latency) {
         ShareEnd::Connection(error)
             if matches!(
                 error.kind(),
@@ -261,12 +268,17 @@ fn share(stream: impl Read + Write, internet: bool) -> Result<()> {
     }
 }
 
-fn share_session(mut stream: impl Read + Write, internet: bool) -> ShareEnd {
+fn share_session(
+    mut stream: impl Read + Write,
+    internet: bool,
+    mut latency: impl FnMut(u32, Duration),
+) -> ShareEnd {
     let mut capture = match DesktopCapture::new() {
         Ok(capture) => capture,
         Err(error) => return ShareEnd::Capture(report_capture_failure(&mut stream, error)),
     };
     let mut sequence = 1u32;
+    let mut first = true;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
     let result = loop {
@@ -293,7 +305,13 @@ fn share_session(mut stream: impl Read + Write, internet: bool) -> ShareEnd {
                 if let Err(error) = sent.and_then(|()| protocol::read_ack(&mut stream, sequence)) {
                     break ShareEnd::Connection(error);
                 }
-                samples.push(captured.elapsed());
+                let elapsed = captured.elapsed();
+                if let Some(median) = samples.push(elapsed) {
+                    latency(sequence, median);
+                } else if first {
+                    latency(sequence, elapsed);
+                }
+                first = false;
                 last_send = Instant::now();
                 sequence = sequence.checked_add(1).unwrap_or(1);
             }
@@ -308,7 +326,7 @@ fn share_session(mut stream: impl Read + Write, internet: bool) -> ShareEnd {
             Err(error) => break ShareEnd::Capture(report_capture_failure(&mut stream, error)),
         }
     };
-    samples.report();
+    let _ = samples.report();
     result
 }
 
@@ -322,12 +340,20 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
     let socket = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     let shutdown = socket.try_clone()?;
     let stream = session::connect(socket, cert, &code)?;
-    display(stream, move || {
-        let _ = shutdown.shutdown(Shutdown::Both);
-    })
+    display(
+        stream,
+        move || {
+            let _ = shutdown.shutdown(Shutdown::Both);
+        },
+        Latency::default(),
+    )
 }
 
-fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce()) -> Result<()> {
+fn display(
+    mut stream: impl Read + Write + Send + 'static,
+    close: impl FnOnce(),
+    latency: Latency,
+) -> Result<()> {
     println!("Aguardando o primeiro quadro do transmissor...");
     let first = protocol::wait_for_first_frame(&mut stream).inspect_err(|error| {
         protocol::acknowledge_capture_error(&mut stream, error);
@@ -374,7 +400,17 @@ fn display(mut stream: impl Read + Write + Send + 'static, close: impl FnOnce())
 
     let mut source_closed = false;
     let mut display = Ok(());
+    let mut displayed_latency = None;
     while window.is_open() && !window.is_key_down(Key::Escape) {
+        let millis = latency.millis();
+        if millis != displayed_latency {
+            displayed_latency = millis;
+            let caption = millis.map_or_else(
+                || "OneDesk | Visualizador".to_owned(),
+                |value| format!("OneDesk | Visualizador · {value} ms"),
+            );
+            window.set_title(&caption);
+        }
         match frames.recv_timeout(Duration::from_millis(8)) {
             Ok(frame) => {
                 display = window.update_with_buffer(&frame.pixels, frame.width, frame.height);
@@ -443,17 +479,19 @@ impl Samples {
         }
     }
 
-    fn push(&mut self, sample: Duration) {
+    fn push(&mut self, sample: Duration) -> Option<Duration> {
         self.durations.push(sample);
         if self.started.elapsed() >= Duration::from_secs(2) {
-            self.report();
+            self.report()
+        } else {
+            None
         }
     }
 
-    fn report(&mut self) {
+    fn report(&mut self) -> Option<Duration> {
         let count = self.durations.len();
         if count == 0 {
-            return;
+            return None;
         }
         self.durations.sort_unstable();
         let p50 = self.durations[(count * 50).div_ceil(100) - 1];
@@ -465,5 +503,6 @@ impl Samples {
         );
         self.durations.clear();
         self.started = Instant::now();
+        Some(p50)
     }
 }

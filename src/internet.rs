@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{AddrFilter, DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
@@ -18,6 +19,7 @@ const DIRECT_INVITE_PREFIX: &str = "onedesk2";
 const MAX_DIRECT_ADDRESSES: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
+const LATENCY_TAG: &[u8; 6] = b"odlat1";
 
 pub struct Invitation {
     address: EndpointAddr,
@@ -294,6 +296,44 @@ pub struct InternetStream {
 }
 
 impl InternetStream {
+    pub fn latency_sender(&self) -> impl Fn(u32, Duration) + use<> {
+        let connection = self.connection.clone();
+        move |sequence, elapsed| {
+            let Ok(micros) = u32::try_from(elapsed.as_micros()) else {
+                return;
+            };
+            let mut packet = [0; 14];
+            packet[..6].copy_from_slice(LATENCY_TAG);
+            packet[6..10].copy_from_slice(&sequence.to_be_bytes());
+            packet[10..].copy_from_slice(&micros.to_be_bytes());
+            // A stale or dropped measurement must never block the video stream.
+            let _ = connection.send_datagram(packet.to_vec().into());
+        }
+    }
+
+    pub fn watch_latency(&self) -> Latency {
+        let connection = self.connection.clone();
+        let latest = Latency::default();
+        let output = latest.0.clone();
+        self.runtime.spawn(async move {
+            let mut previous = None;
+            while let Ok(packet) = connection.read_datagram().await {
+                let [tag @ .., a, b, c, d, e, f, g, h] = packet.as_ref() else {
+                    continue;
+                };
+                let sequence = u32::from_be_bytes([*a, *b, *c, *d]);
+                let delta = previous.map_or(1, |previous| sequence.wrapping_sub(previous));
+                if tag != LATENCY_TAG || sequence == 0 || !(1..(1 << 31)).contains(&delta) {
+                    continue;
+                }
+                previous = Some(sequence);
+                let micros = u32::from_be_bytes([*e, *f, *g, *h]);
+                *output.lock().unwrap() = Some((Instant::now(), micros));
+            }
+        });
+        latest
+    }
+
     pub fn is_direct(&self) -> Option<bool> {
         self.connection
             .paths()
@@ -310,6 +350,19 @@ impl InternetStream {
     pub fn closer(&self) -> impl FnOnce() + use<> {
         let connection = self.connection.clone();
         move || connection.close(0u32.into(), b"closed")
+    }
+}
+
+#[derive(Default)]
+pub struct Latency(Arc<Mutex<Option<(Instant, u32)>>>);
+
+impl Latency {
+    pub fn millis(&self) -> Option<u32> {
+        self.0
+            .lock()
+            .unwrap()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(10))
+            .map(|(_, micros)| micros.div_ceil(1000))
     }
 }
 
@@ -412,6 +465,7 @@ mod tests {
                 visits += 1;
                 protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 protocol::read_ack(&mut stream, visits)?;
+                stream.latency_sender()(visits, Duration::from_micros(26_200));
                 acknowledged.send(visits)?;
                 let disconnect = protocol::read_ack(&mut stream, visits + 1).unwrap_err();
                 assert_ne!(disconnect.kind(), io::ErrorKind::TimedOut);
@@ -425,11 +479,19 @@ mod tests {
         for expected in 1..=2 {
             let viewer = loopback();
             let mut stream = viewer.connect(&invitation).unwrap();
+            let latency = (expected == 1).then(|| stream.watch_latency());
             let frame = protocol::wait_for_first_frame(&mut stream).unwrap();
             assert_eq!(frame.sequence, expected);
             assert_eq!(stream.is_direct(), Some(true));
             protocol::write_ack(&mut stream, expected).unwrap();
             assert_eq!(acks.recv_timeout(Duration::from_secs(3)).unwrap(), expected);
+            if let Some(latency) = latency {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while latency.millis().is_none() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(latency.millis(), Some(27));
+            }
             stream.closer()();
             viewer.close();
         }

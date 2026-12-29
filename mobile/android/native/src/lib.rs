@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jlong};
-use onedesk::internet::{Internet, InternetStream};
+use onedesk::internet::{Internet, InternetStream, Latency};
 use onedesk::protocol;
 use onedesk::session::Result;
 
@@ -16,6 +16,7 @@ struct Session {
     stream: Mutex<InternetStream>,
     close: Mutex<Option<Close>>,
     internet: Internet,
+    latency: Latency,
 }
 
 impl Session {
@@ -40,6 +41,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
         internet.connect(&invite)?
     };
     let close = Box::new(stream.closer());
+    let latency = stream.watch_latency();
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     SESSIONS.lock().unwrap().insert(
         handle,
@@ -47,6 +49,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
             stream: Mutex::new(stream),
             close: Mutex::new(Some(close)),
             internet,
+            latency,
         }),
     );
     Ok(handle)
@@ -126,6 +129,18 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeReceive
     if let Err(error) = receive(&mut env, handle, &screen) {
         throw_io(&mut env, error.as_ref());
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeLatency(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> i32 {
+    let session = SESSIONS.lock().unwrap().get(&handle).cloned();
+    session
+        .and_then(|session| session.latency.millis())
+        .map_or(-1, |millis| millis as i32)
 }
 
 #[unsafe(no_mangle)]

@@ -53,6 +53,8 @@ Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único 
 
 ## Medir a latência
 
+Em sessões por convite, o visualizador Android ou Windows mostra em milissegundos o tempo entre a captura e a confirmação recebida pelo PC transmissor. A medição usa a mediana dos quadros recentes e aparece quando os dois aparelhos têm suporte ao indicador.
+
 O transmissor imprime p50 e p95 em janelas de cerca de dois segundos de atividade. A amostra começa quando o DXGI entrega o quadro e termina quando o transmissor recebe a confirmação do visualizador, emitida depois de submeter o quadro à janela. Ela inclui compressão, envio, descompressão, submissão e o retorno da confirmação. A leitura não inclui a espera pela captura nem o tempo de atualização física do monitor. Com a tela parada, a captura pode deixar de produzir quadros e não haverá novas amostras.
 
 Para medir tela a tela, alterne uma área da tela do transmissor entre duas cores e filme os dois monitores no mesmo enquadramento. A diferença entre os instantes em que a cor muda dá a estimativa visual. Registre resolução, taxa de atualização, tipo de rede e p50/p95. A meta de 20 ms ainda precisa ser validada.
