@@ -196,7 +196,7 @@ function Home() {
           <View style={[styles.workspace, split && styles.columns]}>
             <View style={[styles.connectCard, split && styles.mainColumn]}>
               <Text accessibilityRole="header" style={styles.title}>Conectar a um PC</Text>
-              <Text style={styles.body}>Inicie o compartilhamento no computador e cole o convite aqui.</Text>
+              <Text style={styles.body}>Abra o OneDesk no computador, copie o convite e cole aqui.</Text>
 
               <Text style={styles.fieldLabel}>Convite do outro PC</Text>
               <View style={[styles.inviteField, focused && styles.focusedField]}>

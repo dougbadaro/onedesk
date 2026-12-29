@@ -1,8 +1,9 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -148,15 +149,26 @@ fn host_online() -> Result<()> {
 }
 
 fn dashboard_host() -> Result<()> {
-    watch_dashboard();
+    let active = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
+    let stopping = Arc::clone(&active);
+    watch_dashboard(move |command| {
+        if command == "disconnect"
+            && let Some(close) = stopping.lock().unwrap().take()
+        {
+            close();
+        }
+    });
     let profile = crate::devices::Vault::open()?.profile()?;
     let connection = Internet::bind_saved_host(&profile.key)?;
     println!("{}", connection.invite_with_direct(&profile.code)?);
     connection.serve(&profile.code, |stream| {
+        *active.lock().unwrap() = Some(Box::new(stream.closer()));
         println!("Visualizador autorizado.");
         let latency = stream.latency_sender();
         let profile = stream.watch_profile();
-        match share_session(stream, true, latency, profile) {
+        let result = share_session(stream, true, latency, profile);
+        active.lock().unwrap().take();
+        match result {
             ShareEnd::Capture(error) => Err(error.into()),
             ShareEnd::Connection(_) => {
                 println!("Aguardando nova conexão.");
@@ -188,7 +200,7 @@ fn view_online(saved_route: bool) -> Result<()> {
     let invitation = text.parse()?;
     println!("Conectando ao transmissor...");
     let connection = if saved_route {
-        watch_dashboard();
+        watch_dashboard(|_| {});
         Internet::bind_viewer()?
     } else {
         Internet::bind(false)?
@@ -210,10 +222,16 @@ fn view_online(saved_route: bool) -> Result<()> {
     result
 }
 
-fn watch_dashboard() {
+fn watch_dashboard(mut on_command: impl FnMut(&str) + Send + 'static) {
     // The pipe closes even if Windows terminates the dashboard unexpectedly.
-    thread::spawn(|| {
-        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+    thread::spawn(move || {
+        for line in io::stdin()
+            .lock()
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            on_command(&line);
+        }
         std::process::exit(0);
     });
 }

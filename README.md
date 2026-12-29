@@ -6,11 +6,11 @@ Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet.
 
 [Baixe o instalador OneDesk-Setup.exe](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Setup.exe) em cada PC. Depois da instalação, abra o OneDesk pelo menu Iniciar.
 
-O aplicativo instalado consulta novas versões ao abrir. No painel **Atualizações**, escolha **Baixar atualização** e acompanhe o progresso. Depois, use **Instalar e reiniciar** quando for conveniente. A instalação fica disponível após encerrar a sessão de compartilhamento ou visualização. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
+O aplicativo instalado consulta novas versões ao abrir. No painel **Atualizações**, escolha **Baixar atualização** e acompanhe o progresso. Depois, use **Instalar e reiniciar** quando for conveniente. Se houver uma conexão em andamento, encerre a sessão para instalar. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
 
 ## Testar no celular ou tablet
 
-O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para aparelhos ARM de 64 bits com Android 8 ou superior. Inicie o compartilhamento no OneDesk para Windows e cole o convite completo no celular ou tablet. Depois do primeiro quadro, o aparelho guarda o convite protegido para **Reconectar**. O visualizador indica se a rota é direta ou passa por um relay.
+O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Android.apk) é um visualizador para aparelhos ARM de 64 bits com Android 8 ou superior. Abra o OneDesk no Windows, copie o convite e cole-o no celular ou tablet. Depois do primeiro quadro, o aparelho guarda o convite protegido para **Reconectar**. O visualizador indica se a rota é direta ou passa por um relay.
 
 No Android, a tela inicial oferece **Baixar** quando existe uma versão nova. Quando o arquivo estiver verificado, aparece **Instalar**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
 
@@ -24,11 +24,11 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 
 ## Compartilhar pela internet
 
-1. Abra o painel do OneDesk em ambos os PCs. No PC que vai transmitir, clique em **Iniciar compartilhamento**.
-2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem vai assistir. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar e salvar**.
-3. Nas próximas sessões, inicie o compartilhamento no transmissor e dê dois cliques no nome dele em **Computadores salvos** no visualizador.
+1. Abra o OneDesk em ambos os PCs. O painel fica disponível para receber conexões assim que preparar o convite.
+2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem vai assistir. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar**.
+3. Nas próximas sessões, mantenha o OneDesk aberto no transmissor e dê dois cliques no nome dele em **Computadores** no visualizador.
 
-No painel do transmissor, o compartilhamento continua ativo entre sessões, mesmo se o visualizador sair. Use **Encerrar sessão** no PC transmissor para interromper o compartilhamento. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
+**Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, feche o OneDesk. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
 A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, toque no indicador de latência e abra **Qualidade** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 

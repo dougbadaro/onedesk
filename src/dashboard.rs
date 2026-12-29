@@ -19,7 +19,7 @@ use style::{ButtonTone, LabelTone, LibrarySurface, Theme};
 use update_panel::UpdatePanel;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const HOME_STATUS: &str = "Pronto para conectar ou compartilhar.";
+const HOME_STATUS: &str = "Preparando compartilhamento pela internet…";
 
 pub fn run() -> Result<()> {
     nwg::init()?;
@@ -43,6 +43,7 @@ pub fn run() -> Result<()> {
     ];
     dashboard.window.set_visible(true);
     dashboard.window.set_focus();
+    dashboard.start_sharing();
     nwg::dispatch_thread_events();
     for handler in enter_handlers {
         nwg::unbind_raw_event_handler(&handler)?;
@@ -76,7 +77,7 @@ struct Dashboard {
     name: nwg::TextInput,
     paste: nwg::Button,
     connect: nwg::Button,
-    share: nwg::Button,
+    retry_share: nwg::Button,
     copy: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
@@ -87,7 +88,9 @@ struct Dashboard {
     vault: Vault,
     devices: RefCell<Vec<Device>>,
     outgoing: RefCell<Option<String>>,
-    job: RefCell<Option<Job>>,
+    host: RefCell<Option<Job>>,
+    viewer: RefCell<Option<Job>>,
+    incoming: Cell<bool>,
 }
 
 impl Dashboard {
@@ -159,8 +162,8 @@ impl Dashboard {
 
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
         let connect = button("Conectar", Connect, Primary)?;
-        let share = button("Iniciar compartilhamento", Share, Primary)?;
-        let copy = button("Copiar", Copy, Secondary)?;
+        let retry_share = button("Tentar novamente", Copy, Secondary)?;
+        let copy = button("Copiar convite", Copy, Primary)?;
         let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
@@ -208,7 +211,7 @@ impl Dashboard {
             paste,
             name,
             connect,
-            share,
+            retry_share,
             copy,
             reset,
             stop,
@@ -236,7 +239,9 @@ impl Dashboard {
             vault,
             devices: RefCell::new(devices),
             outgoing: RefCell::new(None),
-            job: RefCell::new(None),
+            host: RefCell::new(None),
+            viewer: RefCell::new(None),
+            incoming: Cell::new(false),
         };
         dashboard.refresh_list();
         Ok((dashboard, theme))
@@ -245,11 +250,13 @@ impl Dashboard {
     fn event(&self, event: nwg::Event, handle: nwg::ControlHandle) {
         use nwg::Event as E;
         if event == E::OnWindowClose && handle == self.window.handle {
-            self.job.borrow_mut().take();
+            self.viewer.borrow_mut().take();
+            self.host.borrow_mut().take();
             nwg::stop_thread_dispatch();
         } else if event == E::OnNotice && handle == self.notice.handle {
-            self.poll();
-            self.updates.poll(self.job.borrow().is_some());
+            self.poll(SessionKind::Share);
+            self.poll(SessionKind::View);
+            self.updates.poll(self.session_active());
         } else if event == E::OnListViewItemChanged && handle == self.list.handle {
             self.refresh_buttons();
         } else if (event == E::OnListViewDoubleClick && handle == self.list.handle)
@@ -269,10 +276,7 @@ impl Dashboard {
     fn button_event(&self, handle: nwg::ControlHandle) {
         if self.updates.toggle_clicked(handle) {
             self.refresh_library_visibility();
-        } else if self
-            .updates
-            .action_clicked(handle, self.job.borrow().is_some())
-        {
+        } else if self.updates.action_clicked(handle, self.session_active()) {
             nwg::stop_thread_dispatch();
         } else if handle == self.recent.handle || handle == self.favorites.handle {
             self.favorites_only.set(handle == self.favorites.handle);
@@ -304,13 +308,8 @@ impl Dashboard {
             }
         } else if handle == self.connect.handle {
             self.start_view(self.entered.text(), Some(self.name.text()));
-        } else if handle == self.share.handle {
-            self.start(
-                SessionKind::Share,
-                None,
-                None,
-                "Preparando compartilhamento pela internet…",
-            );
+        } else if handle == self.retry_share.handle {
+            self.start_sharing();
         } else if handle == self.copy.handle {
             if let Some(invite) = self.outgoing.borrow().as_deref() {
                 nwg::Clipboard::set_data_text(&self.window, invite);
@@ -318,9 +317,20 @@ impl Dashboard {
                     .set_text("Convite copiado. Envie-o em particular a quem vai visualizar.");
             }
         } else if handle == self.stop.handle {
-            self.job.borrow_mut().take();
-            self.outgoing.borrow_mut().take();
+            self.viewer.borrow_mut().take();
             self.status.set_text("Sessão encerrada.");
+            if self.incoming.get() {
+                let sent = self
+                    .host
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|host| writeln!(host.commands, "disconnect").is_ok());
+                if sent {
+                    self.status.set_text("Encerrando a conexão recebida…");
+                } else {
+                    self.restart_sharing();
+                }
+            }
             self.refresh_buttons();
         } else if handle == self.forget.handle {
             self.forget_device();
@@ -328,10 +338,34 @@ impl Dashboard {
             let yes = self.confirm("Revogar acessos anteriores", "Os computadores pareados com este PC precisarão de um novo convite. Revogar agora?");
             if yes {
                 match self.vault.reset_invitations() {
-                    Ok(()) => self.status.set_text("Convites anteriores revogados. Inicie o compartilhamento para gerar outro."),
-                    Err(error) => self.status.set_text(&format!("Não foi possível revogar: {error}")),
+                    Ok(()) => self.restart_sharing(),
+                    Err(error) => self
+                        .status
+                        .set_text(&format!("Não foi possível revogar: {error}")),
                 }
             }
+        }
+    }
+
+    fn session_active(&self) -> bool {
+        self.viewer.borrow().is_some() || self.incoming.get()
+    }
+
+    fn start_sharing(&self) {
+        self.start(SessionKind::Share, None, None, HOME_STATUS);
+    }
+
+    fn restart_sharing(&self) {
+        self.host.borrow_mut().take();
+        self.outgoing.borrow_mut().take();
+        self.incoming.set(false);
+        self.start_sharing();
+    }
+
+    fn job(&self, kind: SessionKind) -> &RefCell<Option<Job>> {
+        match kind {
+            SessionKind::Share => &self.host,
+            SessionKind::View => &self.viewer,
         }
     }
 
@@ -362,12 +396,13 @@ impl Dashboard {
         remember: Option<Device>,
         status: &str,
     ) {
-        if self.job.borrow().is_some() {
+        let slot = self.job(kind);
+        if slot.borrow().is_some() {
             return;
         }
         match Job::start(kind, input, remember, self.notice.sender()) {
             Ok(job) => {
-                *self.job.borrow_mut() = Some(job);
+                *slot.borrow_mut() = Some(job);
                 self.status.set_text(status);
             }
             Err(error) => self
@@ -377,9 +412,9 @@ impl Dashboard {
         self.refresh_buttons();
     }
 
-    fn poll(&self) {
+    fn poll(&self, kind: SessionKind) {
         let (events, finished) = {
-            let mut job = self.job.borrow_mut();
+            let mut job = self.job(kind).borrow_mut();
             let Some(job) = job.as_mut() else { return };
             let mut events = Vec::new();
             for message in job.events.try_iter() {
@@ -407,12 +442,18 @@ impl Dashboard {
                     );
                     self.refresh_buttons();
                 }
-                EngineEvent::Viewing => self
-                    .status
-                    .set_text("O outro computador está visualizando sua tela."),
-                EngineEvent::Waiting => self
-                    .status
-                    .set_text("Visualizador desconectado. O compartilhamento continua ativo."),
+                EngineEvent::Viewing => {
+                    self.incoming.set(true);
+                    self.status
+                        .set_text("O outro computador está visualizando sua tela.");
+                    self.refresh_buttons();
+                }
+                EngineEvent::Waiting => {
+                    self.incoming.set(false);
+                    self.status
+                        .set_text("Visualizador desconectado. O compartilhamento continua ativo.");
+                    self.refresh_buttons();
+                }
                 EngineEvent::Remember(device) => {
                     self.status
                         .set_text("Conectado. A transmissão abriu em uma janela separada.");
@@ -440,8 +481,11 @@ impl Dashboard {
             }
         }
         if let Some(failed) = finished {
-            self.job.borrow_mut().take();
-            self.outgoing.borrow_mut().take();
+            self.job(kind).borrow_mut().take();
+            if kind == SessionKind::Share {
+                self.outgoing.borrow_mut().take();
+                self.incoming.set(false);
+            }
             if !failed {
                 self.status.set_text("Sessão encerrada.");
             }
@@ -605,21 +649,19 @@ impl Dashboard {
     }
 
     fn refresh_buttons(&self) {
-        let job = self.job.borrow();
-        let busy = job.is_some();
-        let sharing = job
-            .as_ref()
-            .is_some_and(|job| job.kind == SessionKind::Share);
+        let viewing = self.viewer.borrow().is_some();
+        let sharing = self.host.borrow().is_some();
         let invite_ready = self.outgoing.borrow().is_some();
         let selected = self.selected_device();
-        self.join.set_enabled(!busy && selected.is_some());
-        self.forget.set_enabled(!busy && selected.is_some());
-        self.connect.set_enabled(!busy);
-        self.share.set_enabled(!busy);
-        self.reset.set_enabled(!busy);
-        self.stop.set_enabled(busy);
+        self.join.set_enabled(!viewing && selected.is_some());
+        self.forget.set_enabled(!viewing && selected.is_some());
+        self.connect.set_enabled(!viewing);
+        self.copy.set_visible(sharing);
+        self.retry_share.set_visible(!sharing);
+        self.reset.set_enabled(invite_ready || !sharing);
+        self.stop.set_enabled(self.session_active());
         self.copy.set_enabled(invite_ready);
-        self.favorite.set_enabled(!busy && selected.is_some());
+        self.favorite.set_enabled(!viewing && selected.is_some());
         self.favorite.set_text(
             if selected.is_some_and(|index| {
                 self.devices
@@ -632,13 +674,15 @@ impl Dashboard {
                 "Favoritar"
             },
         );
-        self.updates.refresh(busy);
-        self.share_state.set_text(if invite_ready {
-            "Compartilhamento ativo"
+        self.updates.refresh(self.session_active());
+        self.share_state.set_text(if self.incoming.get() {
+            "Sua tela está sendo visualizada"
+        } else if invite_ready {
+            "Pronto para receber uma conexão"
         } else if sharing {
             "Preparando convite…"
         } else {
-            "Compartilhamento desligado"
+            "Compartilhamento indisponível"
         });
     }
 }
@@ -771,9 +815,8 @@ enum EngineEvent {
 }
 
 struct Job {
-    kind: SessionKind,
     process: Child,
-    _lifetime: ChildStdin,
+    commands: ChildStdin,
     events: Receiver<EngineEvent>,
     remember: Option<Device>,
     closed: u8,
@@ -825,9 +868,8 @@ impl Job {
             true,
         );
         Ok(Self {
-            kind,
             process,
-            _lifetime: stdin,
+            commands: stdin,
             events,
             remember,
             closed: 0,
