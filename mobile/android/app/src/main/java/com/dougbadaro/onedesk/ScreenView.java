@@ -12,8 +12,11 @@ import android.view.SurfaceView;
 
 final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect destination = new Rect();
     private Bitmap image;
     private boolean surfaceReady;
+    private boolean useHardwareCanvas = true;
+    private boolean hardwareCanvasStarted;
     private boolean actualSize;
     private float panX, panY, lastX, lastY;
 
@@ -65,7 +68,8 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
 
     private void render() {
         if (!surfaceReady) return;
-        Canvas canvas = getHolder().lockCanvas();
+        SurfaceHolder holder = getHolder();
+        Canvas canvas = lockCanvas(holder);
         if (canvas == null) return;
         try {
             canvas.drawColor(Color.BLACK);
@@ -80,16 +84,37 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
                 panY = Math.max(-maxY, Math.min(maxY, panY));
                 int left = (canvas.getWidth() - width) / 2 + Math.round(panX);
                 int top = (canvas.getHeight() - height) / 2 + Math.round(panY);
-                canvas.drawBitmap(image, null, new Rect(left, top, left + width, top + height), paint);
+                destination.set(left, top, left + width, top + height);
+                canvas.drawBitmap(image, null, destination, paint);
             }
         } finally {
-            getHolder().unlockCanvasAndPost(canvas);
+            holder.unlockCanvasAndPost(canvas);
         }
+    }
+
+    private Canvas lockCanvas(SurfaceHolder holder) {
+        if (useHardwareCanvas) {
+            try {
+                Canvas canvas = holder.lockHardwareCanvas();
+                if (canvas != null) {
+                    hardwareCanvasStarted = true;
+                    return canvas;
+                }
+            } catch (IllegalStateException unavailable) {
+                // Some devices throw instead of returning null.
+            }
+            // Once a producer is attached, use it until the surface is recreated.
+            if (hardwareCanvasStarted || !holder.getSurface().isValid()) return null;
+            useHardwareCanvas = false;
+        }
+        return holder.lockCanvas();
     }
 
     @Override
     public synchronized void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
+        useHardwareCanvas = true;
+        hardwareCanvasStarted = false;
         render();
     }
 

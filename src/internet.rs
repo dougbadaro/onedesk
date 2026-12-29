@@ -304,6 +304,14 @@ pub struct InternetStream {
 
 impl InternetStream {
     #[cfg(windows)]
+    pub fn split_video(self) -> (impl Write + Send + 'static, impl Read + Send + 'static) {
+        (
+            StreamWriter(self.send, self.runtime.clone()),
+            StreamReader(self.recv, self.runtime),
+        )
+    }
+
+    #[cfg(windows)]
     pub fn control_channel(
         &self,
         initiate: bool,
@@ -322,6 +330,7 @@ impl InternetStream {
                 })
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
+            send.set_priority(1).map_err(io::Error::other)?;
             Ok(ControlStream {
                 send,
                 recv,
@@ -446,10 +455,10 @@ pub struct ControlStream {
 
 #[cfg(windows)]
 impl ControlStream {
-    pub fn split(self) -> (ControlWriter, ControlReader) {
+    pub fn split(self) -> (StreamWriter, StreamReader) {
         (
-            ControlWriter(self.send, self.runtime.clone()),
-            ControlReader(self.recv, self.runtime),
+            StreamWriter(self.send, self.runtime.clone()),
+            StreamReader(self.recv, self.runtime),
         )
     }
 
@@ -463,22 +472,40 @@ impl ControlStream {
 }
 
 #[cfg(windows)]
-pub struct ControlWriter(SendStream, Handle);
+pub struct StreamWriter(SendStream, Handle);
 
 #[cfg(windows)]
-impl ControlWriter {
+impl StreamWriter {
     pub fn write_packet(&mut self, bytes: &[u8]) -> io::Result<()> {
         control_write(&self.1, &mut self.0, bytes)
     }
 }
 
 #[cfg(windows)]
-pub struct ControlReader(RecvStream, Handle);
+pub struct StreamReader(RecvStream, Handle);
 
 #[cfg(windows)]
-impl ControlReader {
+impl StreamReader {
     pub fn read_packet(&mut self, bytes: &mut [u8], limit: Duration) -> io::Result<()> {
         control_read(&self.1, &mut self.0, bytes, limit)
+    }
+}
+
+#[cfg(windows)]
+impl Read for StreamReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        read_video(&self.1, &mut self.0, buffer)
+    }
+}
+
+#[cfg(windows)]
+impl Write for StreamWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        write_video(&self.1, &mut self.0, buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        flush_video(&self.1, &mut self.0)
     }
 }
 
@@ -633,30 +660,42 @@ fn parse_latency(packet: &[u8]) -> Option<(u32, LatencyReading)> {
 
 impl Read for InternetStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.runtime.block_on(async {
-            timeout(IO_TIMEOUT, AsyncReadExt::read(&mut self.recv, buffer))
-                .await
-                .map_err(io::Error::from)?
-        })
+        read_video(&self.runtime, &mut self.recv, buffer)
     }
 }
 
 impl Write for InternetStream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.runtime.block_on(async {
-            timeout(IO_TIMEOUT, AsyncWriteExt::write(&mut self.send, buffer))
-                .await
-                .map_err(io::Error::from)?
-        })
+        write_video(&self.runtime, &mut self.send, buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.runtime.block_on(async {
-            timeout(IO_TIMEOUT, AsyncWriteExt::flush(&mut self.send))
-                .await
-                .map_err(io::Error::from)?
-        })
+        flush_video(&self.runtime, &mut self.send)
     }
+}
+
+fn read_video(runtime: &Handle, recv: &mut RecvStream, buffer: &mut [u8]) -> io::Result<usize> {
+    runtime.block_on(async {
+        timeout(IO_TIMEOUT, AsyncReadExt::read(recv, buffer))
+            .await
+            .map_err(io::Error::from)?
+    })
+}
+
+fn write_video(runtime: &Handle, send: &mut SendStream, buffer: &[u8]) -> io::Result<usize> {
+    runtime.block_on(async {
+        timeout(IO_TIMEOUT, AsyncWriteExt::write(send, buffer))
+            .await
+            .map_err(io::Error::from)?
+    })
+}
+
+fn flush_video(runtime: &Handle, send: &mut SendStream) -> io::Result<()> {
+    runtime.block_on(async {
+        timeout(IO_TIMEOUT, AsyncWriteExt::flush(send))
+            .await
+            .map_err(io::Error::from)?
+    })
 }
 
 #[cfg(test)]

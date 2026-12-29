@@ -22,6 +22,17 @@ pub(super) enum Event {
 }
 
 impl Event {
+    pub(super) fn is_motion(self) -> bool {
+        matches!(
+            self,
+            Self::Point {
+                button: 0,
+                wheel: 0,
+                ..
+            }
+        )
+    }
+
     pub(super) fn encode(self, grant: [u8; 8], id: u32) -> [u8; PACKET] {
         let mut packet = [0; PACKET];
         packet[..8].copy_from_slice(&grant);

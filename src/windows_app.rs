@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
-use onedesk::internet::{FrameLatency, Internet, Latency, VideoPreference};
+use onedesk::internet::{FrameLatency, Internet, InternetStream, Latency, VideoPreference};
 use onedesk::protocol::{self, NativeDecoder};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
@@ -18,6 +18,8 @@ mod control_host;
 mod control_view;
 mod control_wire;
 mod diagnostics;
+mod video_feedback;
+use video_feedback::{Acknowledged, Feedback, SentFrame};
 
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
 const DEFAULT_PORT: u16 = 47777;
@@ -181,9 +183,7 @@ fn dashboard_host() -> Result<()> {
                 control_host::serve(stream, &grant);
             }
         });
-        let latency = stream.latency_sender();
-        let profile = stream.watch_profile();
-        let result = share_session(stream, true, latency, profile);
+        let result = share_internet_session(stream);
         active.lock().unwrap().take();
         permission.lock().unwrap().set_online(false);
         close();
@@ -206,9 +206,7 @@ fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
     println!("Aguardando o visualizador. Ctrl+C encerra o compartilhamento.");
     let stream = connection.accept(code)?;
     println!("Visualizador autorizado.");
-    let latency = stream.latency_sender();
-    let profile = stream.watch_profile();
-    share(stream, true, latency, profile)
+    complete_share(share_internet_session(stream))
 }
 
 fn view_online(saved_route: bool) -> Result<()> {
@@ -287,7 +285,13 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         }
     };
     drop(listener);
-    share(stream, false, |_, _| {}, VideoPreference::default())
+    complete_share(share_session(
+        stream,
+        false,
+        |_, _| {},
+        VideoPreference::default(),
+        video_feedback::synchronous,
+    ))
 }
 
 enum ShareEnd {
@@ -295,13 +299,18 @@ enum ShareEnd {
     Connection(io::Error),
 }
 
-fn share(
-    stream: impl Read + Write,
-    internet: bool,
-    latency: impl FnMut(u32, FrameLatency),
-    profile: VideoPreference,
-) -> Result<()> {
-    match share_session(stream, internet, latency, profile) {
+fn share_internet_session(stream: InternetStream) -> ShareEnd {
+    let latency = stream.latency_sender();
+    let profile = stream.watch_profile();
+    let (writer, reader) = stream.split_video();
+    let mut pipeline = video_feedback::Pipeline::new(reader);
+    share_session(writer, true, latency, profile, |_, event| {
+        pipeline.feedback(event)
+    })
+}
+
+fn complete_share(result: ShareEnd) -> Result<()> {
+    match result {
         ShareEnd::Connection(error)
             if matches!(
                 error.kind(),
@@ -318,22 +327,48 @@ fn share(
     }
 }
 
-fn share_session(
-    mut stream: impl Read + Write,
+fn share_session<W: Write>(
+    mut stream: W,
     internet: bool,
     mut latency: impl FnMut(u32, FrameLatency),
     profile: VideoPreference,
+    mut feedback: impl FnMut(&mut W, Feedback) -> io::Result<Option<Acknowledged>>,
 ) -> ShareEnd {
     let mut capture = match DesktopCapture::new() {
         Ok(capture) => capture,
-        Err(error) => return ShareEnd::Capture(report_capture_failure(&mut stream, error)),
+        Err(error) => {
+            return ShareEnd::Capture(report_capture_failure(&mut stream, error, &mut feedback));
+        }
     };
     let mut sequence = 1u32;
     let mut first = true;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
+    let mut update_latency = |ack: Option<Acknowledged>| {
+        if let Some(Acknowledged { frame, elapsed }) = ack {
+            if let Some(report) = samples.push(elapsed, frame.preparation) {
+                latency(frame.sequence, report);
+            } else if first {
+                latency(
+                    frame.sequence,
+                    FrameLatency {
+                        median: elapsed,
+                        mean: elapsed,
+                        preparation: frame.preparation,
+                        p95: elapsed,
+                        frames: 1,
+                    },
+                );
+            }
+            first = false;
+        }
+    };
     let mut native = protocol::NativeEncoder::default();
     let result = loop {
+        match feedback(&mut stream, Feedback::BeforeCapture) {
+            Ok(ack) => update_latency(ack),
+            Err(error) => break ShareEnd::Connection(error),
+        }
         match capture.frame() {
             Ok(Some(frame)) => {
                 let captured = Instant::now();
@@ -385,25 +420,15 @@ fn share_session(
                     }
                     Err(error) => break ShareEnd::Connection(error),
                 };
-                if let Err(error) = protocol::read_ack(&mut stream, sequence) {
-                    break ShareEnd::Connection(error);
+                let frame = SentFrame {
+                    sequence,
+                    captured,
+                    preparation,
+                };
+                match feedback(&mut stream, Feedback::Frame(frame)) {
+                    Ok(ack) => update_latency(ack),
+                    Err(error) => break ShareEnd::Connection(error),
                 }
-                let elapsed = captured.elapsed();
-                if let Some(report) = samples.push(elapsed, preparation) {
-                    latency(sequence, report);
-                } else if first {
-                    latency(
-                        sequence,
-                        FrameLatency {
-                            median: elapsed,
-                            mean: elapsed,
-                            preparation,
-                            p95: elapsed,
-                            frames: 1,
-                        },
-                    );
-                }
-                first = false;
                 last_send = Instant::now();
                 sequence = sequence.checked_add(1).unwrap_or(1);
             }
@@ -415,7 +440,9 @@ fn share_session(
                     last_send = Instant::now();
                 }
             }
-            Err(error) => break ShareEnd::Capture(report_capture_failure(&mut stream, error)),
+            Err(error) => {
+                break ShareEnd::Capture(report_capture_failure(&mut stream, error, &mut feedback));
+            }
         }
     };
     let _ = samples.report();
@@ -598,7 +625,9 @@ fn display(
                 caption_state.2, caption_state.3, caption_state.6
             ));
         }
-        match frames.recv_timeout(Duration::from_millis(8)) {
+        let input_active = control.as_ref().is_some_and(|control| control.active());
+        let event_interval = Duration::from_millis(if input_active { 2 } else { 8 });
+        match frames.recv_timeout(event_interval) {
             Ok((frame, read_time)) => {
                 let started = Instant::now();
                 display = window.update_with_buffer(
@@ -677,10 +706,14 @@ fn parse_code(input: &str) -> Result<[u8; CODE_LEN]> {
     Ok(code)
 }
 
-fn report_capture_failure(stream: &mut (impl Read + Write), error: io::Error) -> io::Error {
+fn report_capture_failure<W: Write>(
+    stream: &mut W,
+    error: io::Error,
+    feedback: &mut impl FnMut(&mut W, Feedback) -> io::Result<Option<Acknowledged>>,
+) -> io::Error {
     let message = "O Windows não conseguiu capturar a tela. Verifique se o monitor está ativo e a área de trabalho está desbloqueada.";
     if protocol::write_capture_error(stream, message).is_ok() {
-        let _ = protocol::read_ack(stream, 0);
+        let _ = feedback(stream, Feedback::CaptureError);
     }
     error
 }

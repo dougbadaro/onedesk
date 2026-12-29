@@ -317,9 +317,22 @@ fn connect(
         return Ok(());
     }
     let mut last_pulse = Instant::now();
+    let mut following = None;
     while state.load(Ordering::Acquire) == ENABLED {
-        match events.recv_timeout(Duration::from_millis(250)) {
-            Ok((id, event)) => send.write_packet(&event.encode(grant, id))?,
+        match following
+            .take()
+            .map_or_else(|| events.recv_timeout(Duration::from_millis(250)), Ok)
+        {
+            Ok((id, event)) => {
+                let event = if event.is_motion() {
+                    newest_motion(event, &events, &mut following)
+                } else {
+                    event
+                };
+                if state.load(Ordering::Acquire) == ENABLED {
+                    send.write_packet(&event.encode(grant, id))?;
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -329,6 +342,21 @@ fn connect(
         }
     }
     send.write_packet(&Event::Release.encode(grant, 0))
+}
+
+fn newest_motion(
+    mut event: Event,
+    queued: &Receiver<(u32, Event)>,
+    following: &mut Option<(u32, Event)>,
+) -> Event {
+    for (id, next) in queued.try_iter().take(QUEUE) {
+        if !next.is_motion() {
+            *following = Some((id, next));
+            break;
+        }
+        event = next;
+    }
+    event
 }
 
 struct Hook {
@@ -453,21 +481,11 @@ fn input(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, state: &mut Capture) -> Opt
 
 impl Capture {
     fn push(&mut self, event: Event) {
-        let motion = |event: Event| {
-            matches!(
-                event,
-                Event::Point {
-                    button: 0,
-                    wheel: 0,
-                    ..
-                }
-            )
-        };
-        if motion(event)
+        if event.is_motion()
             && self
                 .events
                 .back()
-                .is_some_and(|&(_, previous)| motion(previous))
+                .is_some_and(|&(_, previous)| previous.is_motion())
         {
             self.events.pop_back();
         }
@@ -561,6 +579,29 @@ pub(super) fn test_target() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalescing_motion_keeps_the_next_click_in_order() {
+        let (sender, queued) = mpsc::channel();
+        let position = |x, button| Event::Point {
+            x,
+            y: 20,
+            button,
+            down: button != 0,
+            wheel: 0,
+        };
+        sender.send((0, position(20, 0))).unwrap();
+        sender.send((0, position(30, 0))).unwrap();
+        sender.send((3, position(30, 1))).unwrap();
+        sender.send((0, position(40, 0))).unwrap();
+        let mut following = None;
+        assert_eq!(
+            newest_motion(position(10, 0), &queued, &mut following),
+            position(30, 0)
+        );
+        assert_eq!(following, Some((3, position(30, 1))));
+        assert_eq!(queued.try_recv().unwrap(), (0, position(40, 0)));
+    }
 
     #[test]
     fn excludes_letterbox_and_clamps_drags() {
