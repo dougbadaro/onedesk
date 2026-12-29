@@ -26,6 +26,8 @@ jobs:
           npm --prefix mobile ci
           (cd mobile/ios && pod install)
       - name: Compilar aplicativo para o simulador
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.1'
         run: |
           rustup target add aarch64-apple-ios-sim
           cargo build --locked --release -p onedesk-ios --target aarch64-apple-ios-sim
