@@ -32,7 +32,7 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 
 No painel do transmissor, o compartilhamento continua ativo entre sessões, mesmo se o visualizador sair. Use **Encerrar sessão** no PC transmissor para interromper o compartilhamento. **Revogar convites anteriores** invalida os acessos já pareados com esse PC. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
-A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, toque no indicador de latência e abra **Qualidade** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
+A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, toque no indicador de latência e abra **Qualidade** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 
 ## Compartilhar na rede local
 
@@ -50,6 +50,12 @@ Para executar pelo PowerShell, substitua `192.168.1.10` pelo IPv4 do transmissor
 ```
 
 Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único PC. Nesse caso, mantenha o visualizador fora da área de teste para evitar o efeito de espelho.
+
+## Testar a imagem nativa sem perdas
+
+Atualize Windows e Android e reconecte. O Android solicita **Nativo sem perdas** por padrão. Toque em **Dados da sessão** ou no indicador de latência e abra **Imagem** para escolher o perfil ou alternar o zoom **1:1**. No zoom 1:1, arraste a imagem para ver outras partes da tela. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG.
+
+No mesmo painel, abra **Modo teste → Iniciar teste**, use a sessão por até 60 segundos e volte a **Modo teste → Salvar CSV**. O arquivo contém métricas de quadros e de janelas de latência, sem imagens, convites ou endereços de rede. Rode `python scripts/analyze-diagnostic.py OneDesk-diagnostico.csv` para resumir integridade, tráfego, ritmo de quadros e tempos. A confirmação do quadro inclui a volta do tablet ao PC. Para avaliar o limite de 20 ms, compare sessões separadas na mesma rede e em redes diferentes, repetindo a mesma atividade.
 
 ## Medir a latência
 

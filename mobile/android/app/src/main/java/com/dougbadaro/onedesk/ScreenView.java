@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
@@ -13,6 +14,8 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private Bitmap image;
     private boolean surfaceReady;
+    private boolean actualSize;
+    private float panX, panY, lastX, lastY;
 
     ScreenView(Context context) {
         super(context);
@@ -37,6 +40,29 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         render();
     }
 
+    synchronized boolean toggleActualSize() {
+        actualSize = !actualSize;
+        panX = panY = 0;
+        render();
+        return actualSize;
+    }
+
+    @Override
+    public synchronized boolean onTouchEvent(MotionEvent event) {
+        if (!actualSize || image == null) return super.onTouchEvent(event);
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            lastX = event.getX();
+            lastY = event.getY();
+        } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            panX += event.getX() - lastX;
+            panY += event.getY() - lastY;
+            lastX = event.getX();
+            lastY = event.getY();
+            render();
+        }
+        return true;
+    }
+
     private void render() {
         if (!surfaceReady) return;
         Canvas canvas = getHolder().lockCanvas();
@@ -44,12 +70,16 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         try {
             canvas.drawColor(Color.BLACK);
             if (image != null) {
-                double scale = Math.min((double) canvas.getWidth() / image.getWidth(),
+                double scale = actualSize ? 1 : Math.min((double) canvas.getWidth() / image.getWidth(),
                         (double) canvas.getHeight() / image.getHeight());
                 int width = (int) (image.getWidth() * scale);
                 int height = (int) (image.getHeight() * scale);
-                int left = (canvas.getWidth() - width) / 2;
-                int top = (canvas.getHeight() - height) / 2;
+                float maxX = Math.max(0, width - canvas.getWidth()) / 2f;
+                float maxY = Math.max(0, height - canvas.getHeight()) / 2f;
+                panX = Math.max(-maxX, Math.min(maxX, panX));
+                panY = Math.max(-maxY, Math.min(maxY, panY));
+                int left = (canvas.getWidth() - width) / 2 + Math.round(panX);
+                int top = (canvas.getHeight() - height) / 2 + Math.round(panY);
                 canvas.drawBitmap(image, null, new Rect(left, top, left + width, top + height), paint);
             }
         } finally {

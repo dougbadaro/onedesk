@@ -8,18 +8,22 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public final class SessionActivity extends Activity {
     static {
@@ -27,7 +31,7 @@ public final class SessionActivity extends Activity {
     }
 
     private static native long nativeOpen(String invitation, boolean saved) throws IOException;
-    private static native void nativeReceive(long handle, Viewer viewer) throws IOException;
+    private static native void nativeReceive(long handle, Viewer viewer, boolean reporting) throws IOException;
     private static native boolean nativeLatency(long handle, int[] output);
     private static native void nativeProfile(long handle, int profile);
     private static native void nativeInterrupt(long handle);
@@ -35,10 +39,13 @@ public final class SessionActivity extends Activity {
 
     private TextView sessionStatus;
     private TextView latency;
-    private final int[] latencyReading = new int[3];
-    private static final String[] VIDEO_PROFILES = {"Resposta rápida", "Equilibrado", "Mais nítido"};
-    private int videoProfile;
-    private boolean profileAvailable;
+    private final int[] latencyReading = new int[7];
+    private static final String[] VIDEO_PROFILES = {"Resposta rápida", "Equilibrado", "Mais nítido", "Nativo sem perdas", "Alternar zoom 1:1"};
+    private static final int SAVE_REPORT = 242;
+    private volatile int videoProfile;
+    private volatile boolean actualSize;
+    private volatile SessionReport report;
+    private boolean exporting;
     private long lastProfileSent = -3000;
     private ScreenView screen;
     private Viewer viewer;
@@ -47,8 +54,8 @@ public final class SessionActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        videoProfile = Math.max(0, Math.min(VIDEO_PROFILES.length - 1,
-                getPreferences(MODE_PRIVATE).getInt("video_profile", 1)));
+        videoProfile = Math.max(0, Math.min(3,
+                getPreferences(MODE_PRIVATE).getInt("native_video_profile", 3)));
         savedPc = new SavedPc(this);
         boolean saved = getIntent().getBooleanExtra("saved", false);
         String invite = saved ? savedPc.load() : getIntent().getStringExtra("invite");
@@ -82,8 +89,8 @@ public final class SessionActivity extends Activity {
         latency = new TextView(this);
         latency.setTextColor(0xffbcb1cb);
         latency.setTextSize(12);
-        latency.setVisibility(View.GONE);
-        latency.setTooltipText("Toque para ver os tempos da sessão.");
+        latency.setText("Dados da sessão");
+        latency.setTooltipText("Toque para ver os tempos e os testes da sessão.");
         latency.setOnClickListener(ignored -> showLatencyDetails());
         sessionInfo.addView(latency);
         toolbar.addView(sessionInfo, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -100,7 +107,17 @@ public final class SessionActivity extends Activity {
         pill.setCornerRadius(dp(26));
         end.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(0x33d5caff), pill, null));
-        end.setOnClickListener(ignored -> complete(null));
+        end.setOnClickListener(ignored -> {
+            if (report == null) {
+                complete(null);
+            } else {
+                new AlertDialog.Builder(this).setTitle("Encerrar sessão")
+                        .setMessage("O teste desta sessão fica disponível enquanto esta tela estiver aberta.")
+                        .setNeutralButton("Relatório", (dialog, which) -> diagnosticOptions())
+                        .setPositiveButton("Encerrar", (dialog, which) -> complete(null))
+                        .setNegativeButton("Voltar", null).show();
+            }
+        });
         toolbar.addView(end);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
 
@@ -126,6 +143,10 @@ public final class SessionActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (exporting) {
+            super.onStop();
+            return;
+        }
         if (latency != null) latency.removeCallbacks(refreshLatency);
         Viewer previous = viewer;
         viewer = null;
@@ -147,14 +168,16 @@ public final class SessionActivity extends Activity {
                 lastProfileSent = now;
             }
             boolean measured = nativeLatency(active.nativeHandle, latencyReading);
-            profileAvailable |= measured && latencyReading[1] >= 0;
-            latency.setVisibility(measured || profileAvailable ? View.VISIBLE : View.GONE);
+            SessionReport activeReport = report;
+            if (measured && activeReport != null) {
+                activeReport.window(latencyReading, videoProfile + 1, active.lastRoute);
+            }
             if (measured) {
                 int format = latencyReading[1] >= 0 ? R.string.session_mean_latency : R.string.session_latency;
                 String value = getString(format, latencyReading[0]);
                 if (!value.contentEquals(latency.getText())) latency.setText(value);
-            } else if (profileAvailable && !getString(R.string.session_quality).contentEquals(latency.getText())) {
-                latency.setText(R.string.session_quality);
+            } else {
+                latency.setText("Dados da sessão");
             }
             latency.postDelayed(this, 750);
         }
@@ -164,7 +187,11 @@ public final class SessionActivity extends Activity {
         Viewer active = viewer;
         if (active == null) return;
         if (!nativeLatency(active.nativeHandle, latencyReading)) {
-            if (profileAvailable) chooseProfile();
+            new AlertDialog.Builder(this).setTitle("Dados da sessão")
+                    .setMessage("Aguardando uma nova medição.")
+                    .setNeutralButton("Modo teste", (ignored, which) -> diagnosticOptions())
+                    .setPositiveButton("Imagem", (ignored, which) -> chooseProfile())
+                    .setNegativeButton("Fechar", null).show();
             return;
         }
         boolean hasDetails = latencyReading[1] >= 0;
@@ -185,11 +212,11 @@ public final class SessionActivity extends Activity {
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                 .setTitle("Latência da sessão")
                 .setMessage(details)
-                .setPositiveButton("Fechar", null);
-        if (hasDetails) {
-            details.append("\n\nImagem  ").append(VIDEO_PROFILES[videoProfile]);
-            dialog.setMessage(details).setNeutralButton("Qualidade", (ignored, which) -> chooseProfile());
-        }
+                .setNegativeButton("Fechar", null)
+                .setNeutralButton("Modo teste", (ignored, which) -> diagnosticOptions())
+                .setPositiveButton("Imagem", (ignored, which) -> chooseProfile());
+        details.append("\n\nImagem solicitada  ").append(VIDEO_PROFILES[videoProfile]);
+        dialog.setMessage(details);
         dialog.show();
     }
 
@@ -197,8 +224,13 @@ public final class SessionActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Qualidade de imagem")
                 .setSingleChoiceItems(VIDEO_PROFILES, videoProfile, (dialog, choice) -> {
+                    if (choice == 4) {
+                        actualSize = screen.toggleActualSize();
+                        dialog.dismiss();
+                        return;
+                    }
                     videoProfile = choice;
-                    getPreferences(MODE_PRIVATE).edit().putInt("video_profile", choice).apply();
+                    getPreferences(MODE_PRIVATE).edit().putInt("native_video_profile", choice).apply();
                     Viewer active = viewer;
                     if (active != null) nativeProfile(active.nativeHandle, choice + 1);
                     lastProfileSent = SystemClock.elapsedRealtime();
@@ -208,13 +240,61 @@ public final class SessionActivity extends Activity {
                 .show();
     }
 
+    private void diagnosticOptions() {
+        SessionReport current = report;
+        new AlertDialog.Builder(this)
+                .setTitle("Teste de transmissão")
+                .setMessage(current == null ? "Grava até 60 segundos de medições. O relatório não contém imagens, convites ou endereços de rede."
+                        : current.active() ? "Gravação em andamento. Salvar encerra a coleta." : "Coleta encerrada. Salve o relatório para anexar na conversa.")
+                .setNegativeButton("Fechar", null)
+                .setPositiveButton(current == null ? "Iniciar teste" : "Salvar CSV", (ignored, which) -> {
+                    if (current == null) {
+                        report = new SessionReport();
+                        Toast.makeText(this, "Teste iniciado. Use a tela normalmente por até 60 s.", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Intent output = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv")
+                                .putExtra(Intent.EXTRA_TITLE, "OneDesk-diagnostico.csv");
+                        try {
+                            exporting = true;
+                            startActivityForResult(output, SAVE_REPORT);
+                        } catch (android.content.ActivityNotFoundException error) {
+                            exporting = false;
+                            Toast.makeText(this, "O Android não abriu o seletor de arquivos.", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }).show();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SAVE_REPORT) return;
+        exporting = false;
+        SessionReport current = report;
+        Uri destination = data == null ? null : data.getData();
+        if (result != RESULT_OK || destination == null || current == null) return;
+        new Thread(() -> {
+            try (OutputStream output = getContentResolver().openOutputStream(destination)) {
+                if (output == null) throw new IOException("Destino indisponível");
+                output.write(current.snapshot().getBytes(StandardCharsets.UTF_8));
+                runOnUiThread(() -> Toast.makeText(this, "Relatório salvo. Anexe o CSV na conversa.", Toast.LENGTH_LONG).show());
+            } catch (IOException | SecurityException error) {
+                runOnUiThread(() -> Toast.makeText(this, "Não foi possível salvar o relatório.", Toast.LENGTH_LONG).show());
+            }
+        }, "onedesk-export").start();
+    }
+
     private final class Viewer implements Runnable {
         private final String text;
         private final boolean saved;
         private volatile boolean cancelled;
         private volatile long nativeHandle;
         private volatile long renderNanos;
-        private int lastRoute = -1;
+        private volatile int lastRoute = -1;
+        private boolean lastNative;
+        private int lastWidth, lastHeight;
+        private long lastSubmitNanos;
 
         Viewer(String text, boolean saved) {
             this.text = text;
@@ -228,22 +308,31 @@ public final class SessionActivity extends Activity {
             }
         }
 
-        public synchronized void drawFrame(int[] pixels, int width, int height, int route) {
+        public synchronized void drawFrame(int[] pixels, int width, int height, int route, int kind) {
             if (cancelled) return;
             long started = System.nanoTime();
             screen.drawFrame(pixels, width, height);
             long elapsed = System.nanoTime() - started;
+            lastSubmitNanos = elapsed;
             renderNanos = renderNanos == 0 ? elapsed : (renderNanos * 7 + elapsed) / 8;
-            if (route == lastRoute) return;
+            boolean isNative = kind != 0;
+            if (route == lastRoute && isNative == lastNative && width == lastWidth && height == lastHeight) return;
             lastRoute = route;
+            lastNative = isNative;
+            lastWidth = width;
+            lastHeight = height;
             runOnUiThread(() -> {
                 if (viewer != this) return;
-                switch (route) {
-                    case 1: sessionStatus.setText("Visualizando via conexão direta."); break;
-                    case 2: sessionStatus.setText("Visualizando via relay."); break;
-                    default: sessionStatus.setText("Visualizando a tela do PC.");
-                }
+                String label = route == 1 ? "Conexão direta" : route == 2 ? "Via relay" : "Visualizando o PC";
+                sessionStatus.setText(isNative ? label + " · " + width + " × " + height + " sem perdas" : label);
             });
+        }
+
+        public void recordFrame(int sequence, int width, int height, int route, int kind,
+                                int bytes, int tiles, int read, int decode) {
+            SessionReport current = report;
+            if (current != null) current.frame(sequence, videoProfile + 1, kind, route, width,
+                    height, bytes, tiles, read, decode, lastSubmitNanos / 1000, actualSize);
         }
 
         @Override
@@ -255,18 +344,27 @@ public final class SessionActivity extends Activity {
                     if (cancelled) return;
                     nativeHandle = handle;
                 }
-                nativeReceive(handle, this);
+                nativeProfile(handle, videoProfile + 1);
+                nativeReceive(handle, this, isReporting());
                 if (!saved) {
                     synchronized (this) {
                         if (!cancelled) savedPc.save(text);
                     }
                 }
-                while (!cancelled) nativeReceive(handle, this);
+                while (!cancelled) nativeReceive(handle, this, isReporting());
             } catch (IOException | RuntimeException error) {
                 String detail = error.getMessage();
                 runOnUiThread(() -> {
                     if (viewer == this) {
-                        complete(detail == null ? "A conexão foi encerrada." : detail);
+                        String message = detail == null ? "A conexão foi encerrada." : detail;
+                        SessionReport current = report;
+                        if (current == null) {
+                            complete(message);
+                        } else {
+                            current.stop();
+                            sessionStatus.setText(message);
+                            diagnosticOptions();
+                        }
                     }
                 });
             } finally {
@@ -277,5 +375,10 @@ public final class SessionActivity extends Activity {
                 if (handle != 0) nativeClose(handle);
             }
         }
+    }
+
+    private boolean isReporting() {
+        SessionReport current = report;
+        return current != null && current.active();
     }
 }

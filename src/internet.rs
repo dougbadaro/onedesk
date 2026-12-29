@@ -25,6 +25,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
 const LATENCY_TAG: &[u8; 6] = b"odlat1";
 const LATENCY_DETAILS_TAG: &[u8; 6] = b"odlat2";
+const LATENCY_REPORT_TAG: &[u8; 6] = b"odlat3";
 const PROFILE_TAG: &[u8; 6] = b"odvid1";
 
 pub struct Invitation {
@@ -317,7 +318,7 @@ impl InternetStream {
         let output = preference.0.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
-                if let Some([profile @ 1..=3]) = packet.strip_prefix(PROFILE_TAG) {
+                if let Some([profile @ 1..=4]) = packet.strip_prefix(PROFILE_TAG) {
                     output.store(*profile, Ordering::Relaxed);
                 }
             }
@@ -350,6 +351,19 @@ impl InternetStream {
                 details.extend_from_slice(&value.to_be_bytes());
             }
             let _ = connection.send_datagram(details.into());
+            let mut report = LATENCY_REPORT_TAG.to_vec();
+            for value in [
+                sequence,
+                micros(sample.mean),
+                micros(sample.preparation),
+                rtt,
+                micros(sample.median),
+                micros(sample.p95),
+                sample.frames,
+            ] {
+                report.extend_from_slice(&value.to_be_bytes());
+            }
+            let _ = connection.send_datagram(report.into());
         }
     }
 
@@ -365,7 +379,9 @@ impl InternetStream {
                 let mut latest = output.lock().unwrap();
                 if let Some((_, previous, previous_reading)) = *latest {
                     let delta = sequence.wrapping_sub(previous);
-                    if delta >= (1 << 31) || (delta == 0 && previous_reading.is_mean) {
+                    if delta >= (1 << 31)
+                        || (delta == 0 && previous_reading.rank() >= reading.rank())
+                    {
                         continue;
                     }
                 }
@@ -403,6 +419,7 @@ impl VideoPreference {
             1 => VideoProfile::Fast,
             2 => VideoProfile::Balanced,
             3 => VideoProfile::Sharp,
+            4 => VideoProfile::Native,
             _ => VideoProfile::Legacy,
         }
     }
@@ -413,14 +430,37 @@ pub struct FrameLatency {
     pub median: Duration,
     pub mean: Duration,
     pub preparation: Duration,
+    pub p95: Duration,
+    pub frames: u32,
 }
 
 #[derive(Clone, Copy)]
 pub struct LatencyReading {
+    pub sequence: u32,
     pub millis: u32,
     pub is_mean: bool,
     pub preparation_millis: Option<u32>,
     pub rtt_millis: Option<u32>,
+    pub window: Option<LatencyWindow>,
+}
+
+impl LatencyReading {
+    fn rank(self) -> u8 {
+        if self.window.is_some() {
+            3
+        } else if self.is_mean {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct LatencyWindow {
+    pub median_millis: u32,
+    pub p95_millis: u32,
+    pub frames: u32,
 }
 
 type RecentReading = Option<(Instant, u32, LatencyReading)>;
@@ -444,27 +484,43 @@ impl Latency {
 
 fn parse_latency(packet: &[u8]) -> Option<(u32, LatencyReading)> {
     let (tag, payload) = packet.split_at_checked(6)?;
-    let (sequence, millis, preparation_millis, rtt_millis) = match (tag, payload.as_chunks::<4>()) {
-        (tag, ([sequence, total], [])) if tag == LATENCY_TAG => (sequence, total, None, None),
-        (tag, ([sequence, total, preparation, rtt], [])) if tag == LATENCY_DETAILS_TAG => {
-            let rtt = u32::from_be_bytes(*rtt);
-            (
-                sequence,
-                total,
-                Some(u32::from_be_bytes(*preparation).div_ceil(1000)),
-                (rtt != u32::MAX).then(|| rtt.div_ceil(1000)),
-            )
-        }
-        _ => return None,
-    };
+    let ms = |value: &[u8; 4]| u32::from_be_bytes(*value).div_ceil(1000);
+    let rtt_ms = |value: &[u8; 4]| (u32::from_be_bytes(*value) != u32::MAX).then(|| ms(value));
+    let (sequence, millis, preparation_millis, rtt_millis, window) =
+        match (tag, payload.as_chunks::<4>()) {
+            (tag, ([sequence, total], [])) if tag == LATENCY_TAG => {
+                (sequence, total, None, None, None)
+            }
+            (tag, ([sequence, total, preparation, rtt], [])) if tag == LATENCY_DETAILS_TAG => {
+                (sequence, total, Some(ms(preparation)), rtt_ms(rtt), None)
+            }
+            (tag, ([sequence, total, preparation, rtt, median, p95, frames], []))
+                if tag == LATENCY_REPORT_TAG =>
+            {
+                (
+                    sequence,
+                    total,
+                    Some(ms(preparation)),
+                    rtt_ms(rtt),
+                    Some(LatencyWindow {
+                        median_millis: ms(median),
+                        p95_millis: ms(p95),
+                        frames: u32::from_be_bytes(*frames),
+                    }),
+                )
+            }
+            _ => return None,
+        };
     let sequence = u32::from_be_bytes(*sequence);
     (sequence != 0).then_some((
         sequence,
         LatencyReading {
-            millis: u32::from_be_bytes(*millis).div_ceil(1000),
+            sequence,
+            millis: ms(millis),
             is_mean: preparation_millis.is_some(),
             preparation_millis,
             rtt_millis,
+            window,
         },
     ))
 }
@@ -573,9 +629,17 @@ mod tests {
                     {
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    assert!(matches!(profile.get(), VideoProfile::Sharp));
+                    assert!(matches!(profile.get(), VideoProfile::Native));
+                    protocol::NativeEncoder::default().write(
+                        &mut stream,
+                        visits,
+                        1,
+                        1,
+                        vec![10, 20, 30, 255],
+                    )?;
+                } else {
+                    protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 }
-                protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 protocol::read_ack(&mut stream, visits)?;
                 stream.latency_sender()(
                     visits,
@@ -583,6 +647,8 @@ mod tests {
                         median: Duration::from_micros(26_200),
                         mean: Duration::from_micros(28_200),
                         preparation: Duration::from_millis(4),
+                        p95: Duration::from_millis(34),
+                        frames: 5,
                     },
                 );
                 acknowledged.send(visits)?;
@@ -600,9 +666,21 @@ mod tests {
             let mut stream = viewer.connect(&invitation).unwrap();
             let latency = (expected == 1).then(|| stream.watch_latency());
             if expected == 1 {
-                stream.profile_sender()(3);
+                stream.profile_sender()(4);
             }
-            let frame = protocol::wait_for_first_frame(&mut stream).unwrap();
+            let frame = if expected == 1 {
+                let received = protocol::read_viewer_frame(
+                    &mut stream,
+                    &mut protocol::NativeDecoder::default(),
+                )
+                .unwrap()
+                .unwrap();
+                assert!(received.native_full);
+                assert_eq!(received.frame.pixels, [0x001e140a]);
+                received.frame
+            } else {
+                protocol::wait_for_first_frame(&mut stream).unwrap()
+            };
             assert_eq!(frame.sequence, expected);
             assert_eq!(stream.is_direct(), Some(true));
             protocol::write_ack(&mut stream, expected).unwrap();

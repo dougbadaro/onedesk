@@ -3,9 +3,13 @@ use std::time::{Duration, Instant};
 
 use lz4_flex::block;
 
+mod native;
+pub use native::{NativeDecoder, NativeEncoder};
+
 const HEADER_LEN: usize = 16;
 const MAX_PIXELS: usize = 4096 * 2160;
 const JPEG_FLAG: u32 = 1 << 31;
+const NATIVE_FLAG: u32 = 1 << 30;
 const INTERNET_WIDTH: u32 = 1280;
 const INTERNET_HEIGHT: u32 = 720;
 const MAX_JPEG_BYTES: usize = 512 * 1024;
@@ -19,6 +23,7 @@ pub enum VideoProfile {
     Fast,
     Balanced,
     Sharp,
+    Native,
 }
 
 impl VideoProfile {
@@ -26,7 +31,7 @@ impl VideoProfile {
         match self {
             Self::Legacy => (960, 540, 65),
             Self::Fast => (640, 360, 68),
-            Self::Balanced => (960, 540, 78),
+            Self::Balanced | Self::Native => (960, 540, 78),
             Self::Sharp => (1280, 720, 82),
         }
     }
@@ -38,6 +43,14 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+}
+
+pub struct ReceivedFrame {
+    pub frame: Frame,
+    pub native_tiles: Option<usize>,
+    pub native_full: bool,
+    pub wire_bytes: usize,
+    pub decode_time: Duration,
 }
 
 #[derive(Debug)]
@@ -223,6 +236,20 @@ pub fn wait_for_first_frame(reader: &mut impl Read) -> io::Result<Frame> {
 }
 
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
+    Ok(read_frame_inner(reader, None)?.map(|received| received.frame))
+}
+
+pub fn read_viewer_frame(
+    reader: &mut impl Read,
+    native: &mut NativeDecoder,
+) -> io::Result<Option<ReceivedFrame>> {
+    read_frame_inner(reader, Some(native))
+}
+
+fn read_frame_inner(
+    reader: &mut impl Read,
+    native: Option<&mut NativeDecoder>,
+) -> io::Result<Option<ReceivedFrame>> {
     let mut header = [0; HEADER_LEN];
     reader.read_exact(&mut header)?;
     if header == [0; HEADER_LEN] {
@@ -246,6 +273,21 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
         return Err(io::Error::other(RemoteCaptureError(message.to_owned())));
     }
     let bytes = frame_bytes(width, height)?;
+    if encoded_length & NATIVE_FLAG != 0 {
+        let native = native.ok_or_else(|| invalid("Quadro nativo não negociado"))?;
+        if sequence == 0 || encoded_length & JPEG_FLAG != 0 {
+            return Err(invalid("Cabeçalho de quadro nativo inválido"));
+        }
+        return native
+            .read(
+                reader,
+                sequence,
+                width,
+                height,
+                (encoded_length & !NATIVE_FLAG) as usize,
+            )
+            .map(Some);
+    }
     let jpeg = encoded_length & JPEG_FLAG != 0;
     let length = (encoded_length & !JPEG_FLAG) as usize;
     let size_limit = if jpeg {
@@ -263,16 +305,26 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
 
     let mut compressed = vec![0; length];
     reader.read_exact(&mut compressed)?;
+    let decoding = Instant::now();
     let pixels = if jpeg {
         decode_jpeg(&compressed, width, height)?
     } else {
         decode_lz4(&compressed, bytes)?
     };
-    Ok(Some(Frame {
-        sequence,
-        width: width as usize,
-        height: height as usize,
-        pixels,
+    if let Some(native) = native {
+        native.reset();
+    }
+    Ok(Some(ReceivedFrame {
+        frame: Frame {
+            sequence,
+            width: width as usize,
+            height: height as usize,
+            pixels,
+        },
+        native_tiles: None,
+        native_full: false,
+        wire_bytes: HEADER_LEN + length,
+        decode_time: decoding.elapsed(),
     }))
 }
 

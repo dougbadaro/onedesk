@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JIntArray, JObject, JString, JValue};
@@ -19,6 +20,7 @@ struct Session {
     internet: Internet,
     latency: Latency,
     send_profile: SendProfile,
+    native: Mutex<protocol::NativeDecoder>,
 }
 
 impl Session {
@@ -54,12 +56,18 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
             internet,
             latency,
             send_profile,
+            native: Mutex::new(protocol::NativeDecoder::default()),
         }),
     );
     Ok(handle)
 }
 
-fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<()> {
+fn receive(
+    env: &mut JNIEnv<'_>,
+    handle: jlong,
+    screen: &JObject<'_>,
+    reporting: bool,
+) -> Result<()> {
     let session = SESSIONS
         .lock()
         .unwrap()
@@ -67,15 +75,25 @@ fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<
         .cloned()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "A sessão foi encerrada."))?;
     let mut stream = session.stream.lock().unwrap();
-    let frame = loop {
-        match protocol::read_frame(&mut *stream) {
-            Ok(Some(frame)) => break frame,
+    let mut decoder = session.native.lock().unwrap();
+    let (received, read_time) = loop {
+        let started = Instant::now();
+        match protocol::read_viewer_frame(&mut *stream, &mut decoder) {
+            Ok(Some(frame)) => break (frame, started.elapsed()),
             Ok(None) => continue,
             Err(error) => {
                 protocol::acknowledge_capture_error(&mut *stream, &error);
                 return Err(error.into());
             }
         }
+    };
+    let frame = received.frame;
+    let kind = if received.native_full {
+        1
+    } else if received.native_tiles.is_some() {
+        2
+    } else {
+        0
     };
     let colors: Vec<i32> = frame
         .pixels
@@ -92,15 +110,36 @@ fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<
     env.call_method(
         screen,
         "drawFrame",
-        "([IIII)V",
+        "([IIIII)V",
         &[
             JValue::Object(pixels.as_ref()),
             JValue::Int(frame.width as i32),
             JValue::Int(frame.height as i32),
             JValue::Int(route),
+            JValue::Int(kind),
         ],
     )?;
     protocol::write_ack(&mut *stream, frame.sequence)?;
+    if reporting {
+        let micros =
+            |duration: std::time::Duration| i32::try_from(duration.as_micros()).unwrap_or(i32::MAX);
+        env.call_method(
+            screen,
+            "recordFrame",
+            "(IIIIIIIII)V",
+            &[
+                JValue::Int(frame.sequence as i32),
+                JValue::Int(frame.width as i32),
+                JValue::Int(frame.height as i32),
+                JValue::Int(route),
+                JValue::Int(kind),
+                JValue::Int(received.wire_bytes as i32),
+                JValue::Int(received.native_tiles.map_or(-1, |count| count as i32)),
+                JValue::Int(micros(read_time)),
+                JValue::Int(micros(received.decode_time)),
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -129,8 +168,9 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeReceive
     _class: JClass<'_>,
     handle: jlong,
     screen: JObject<'_>,
+    reporting: jboolean,
 ) {
-    if let Err(error) = receive(&mut env, handle, &screen) {
+    if let Err(error) = receive(&mut env, handle, &screen, reporting != 0) {
         throw_io(&mut env, error.as_ref());
     }
 }
@@ -150,6 +190,12 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeLatency
         reading.millis as i32,
         reading.preparation_millis.map_or(-1, |value| value as i32),
         reading.rtt_millis.map_or(-1, |value| value as i32),
+        reading.sequence as i32,
+        reading
+            .window
+            .map_or(-1, |window| window.median_millis as i32),
+        reading.window.map_or(-1, |window| window.p95_millis as i32),
+        reading.window.map_or(0, |window| window.frames as i32),
     ];
     match env.set_int_array_region(&output, 0, &values) {
         Ok(()) => 1,
@@ -168,7 +214,7 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeProfile
     profile: i32,
 ) {
     let session = SESSIONS.lock().unwrap().get(&handle).cloned();
-    if let Some(session) = session.filter(|_| (1..=3).contains(&profile)) {
+    if let Some(session) = session.filter(|_| (1..=4).contains(&profile)) {
         (session.send_profile)(profile as u8);
     }
 }

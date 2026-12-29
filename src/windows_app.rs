@@ -285,35 +285,62 @@ fn share_session(
     let mut first = true;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
+    let mut native = protocol::NativeEncoder::default();
     let result = loop {
         match capture.frame() {
             Ok(Some(frame)) => {
                 let captured = Instant::now();
-                let sent = if internet {
-                    protocol::write_internet_frame_timed(
+                let selected = profile.get();
+                let sent = if internet
+                    && matches!(selected, protocol::VideoProfile::Native)
+                    && protocol::NativeEncoder::supports(frame.width, frame.height)
+                {
+                    native.write(
                         &mut stream,
                         sequence,
                         frame.width,
                         frame.height,
-                        &frame.pixels,
-                        profile.get(),
+                        frame.pixels,
                     )
                 } else {
-                    protocol::write_frame(
-                        &mut stream,
-                        sequence,
-                        frame.width,
-                        frame.height,
-                        &frame.pixels,
-                    )
-                    .map(|()| Duration::ZERO)
+                    native.reset();
+                    if internet {
+                        protocol::write_internet_frame_timed(
+                            &mut stream,
+                            sequence,
+                            frame.width,
+                            frame.height,
+                            &frame.pixels,
+                            selected,
+                        )
+                        .map(Some)
+                    } else {
+                        protocol::write_frame(
+                            &mut stream,
+                            sequence,
+                            frame.width,
+                            frame.height,
+                            &frame.pixels,
+                        )
+                        .map(|()| Some(Duration::ZERO))
+                    }
                 };
-                let preparation = match sent.and_then(|preparation| {
-                    protocol::read_ack(&mut stream, sequence).map(|()| preparation)
-                }) {
-                    Ok(preparation) => preparation,
+                let preparation = match sent {
+                    Ok(Some(preparation)) => preparation,
+                    Ok(None) => {
+                        if last_send.elapsed() >= Duration::from_secs(1) {
+                            if let Err(error) = protocol::write_heartbeat(&mut stream) {
+                                break ShareEnd::Connection(error);
+                            }
+                            last_send = Instant::now();
+                        }
+                        continue;
+                    }
                     Err(error) => break ShareEnd::Connection(error),
                 };
+                if let Err(error) = protocol::read_ack(&mut stream, sequence) {
+                    break ShareEnd::Connection(error);
+                }
                 let elapsed = captured.elapsed();
                 if let Some(report) = samples.push(elapsed, preparation) {
                     latency(sequence, report);
@@ -324,6 +351,8 @@ fn share_session(
                             median: elapsed,
                             mean: elapsed,
                             preparation,
+                            p95: elapsed,
+                            frames: 1,
                         },
                     );
                 }
@@ -529,6 +558,8 @@ impl Samples {
             median: p50,
             mean,
             preparation,
+            p95,
+            frames: count as u32,
         })
     }
 }
