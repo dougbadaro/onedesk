@@ -16,6 +16,8 @@ use windows_sys::Win32::Security::Cryptography::{
 pub struct HostProfile {
     pub key: [u8; 32],
     pub code: [u8; CODE_LEN],
+    #[serde(default)]
+    pub unattended_control: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -73,6 +75,7 @@ impl Vault {
         let profile = HostProfile {
             key: random()?,
             code: random()?,
+            unattended_control: false,
         };
         save(&path, &profile)?;
         Ok(profile)
@@ -82,6 +85,16 @@ impl Vault {
         let mut profile = self.profile()?;
         profile.code = random()?;
         save(&self.0.join("transmissor.bin"), &profile)
+    }
+
+    pub fn set_unattended_control(&self, enabled: bool) -> Result<()> {
+        let mut profile = self.profile()?;
+        if profile.unattended_control != enabled {
+            profile.unattended_control = enabled;
+            profile.code = random()?;
+            save(&self.0.join("transmissor.bin"), &profile)?;
+        }
+        Ok(())
     }
 }
 
@@ -239,7 +252,26 @@ mod tests {
         let revoked = reopened.profile().unwrap();
         assert_eq!(revoked.key, initial.key);
         assert_ne!(revoked.code, initial.code);
+        assert!(!revoked.unattended_control);
+        reopened.set_unattended_control(true).unwrap();
+        let enabled = reopened.profile().unwrap();
+        assert!(enabled.unattended_control);
+        assert_eq!(enabled.key, initial.key);
+        assert_ne!(enabled.code, revoked.code);
+        reopened.set_unattended_control(true).unwrap();
+        assert_eq!(reopened.profile().unwrap().code, enabled.code);
+        reopened.set_unattended_control(false).unwrap();
+        let disabled = reopened.profile().unwrap();
+        assert!(!disabled.unattended_control);
+        assert_ne!(disabled.code, enabled.code);
         fs::remove_file(directory.join("transmissor.bin")).unwrap();
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn older_host_profiles_start_with_view_only_access() {
+        let old = serde_json::json!({ "key": vec![0u8; 32], "code": vec![1u8; CODE_LEN] });
+        let profile: HostProfile = serde_json::from_value(old).unwrap();
+        assert!(!profile.unattended_control);
     }
 }

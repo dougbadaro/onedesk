@@ -65,14 +65,16 @@ struct Probe {
 
 impl Viewer {
     pub(super) fn new(window: &Window, open: Open) -> io::Result<Self> {
-        Ok(Self {
+        let mut viewer = Self {
             open,
             hook: Hook::new(window)?,
             session: None,
-            label: "F6 Solicitar controle",
+            label: "F6 Ativar controle",
             next: 0,
             probes: VecDeque::new(),
-        })
+        };
+        viewer.toggle();
+        Ok(viewer)
     }
 
     pub(super) fn label(&self) -> &'static str {
@@ -85,7 +87,7 @@ impl Viewer {
 
     pub(super) fn toggle(&mut self) {
         if self.session.is_some() {
-            self.end("F6 Solicitar controle");
+            self.end("F6 Ativar controle");
         } else {
             let (input, events) = mpsc::sync_channel(QUEUE);
             let (returning, replies) = mpsc::sync_channel(QUEUE);
@@ -101,7 +103,7 @@ impl Viewer {
                 input,
                 replies,
             });
-            self.label = "Aguardando autorização · F6 Cancelar";
+            self.label = "Ativando controle · F6 Cancelar";
         }
     }
 
@@ -136,9 +138,9 @@ impl Viewer {
             let state = session.state.load(Ordering::Acquire);
             let overflow = self.hook.state.borrow().overflow;
             if overflow {
-                self.end("Fila de controle cheia · F6 Solicitar");
+                self.end("Fila de controle cheia · F6 Ativar");
             } else if state == ENDED {
-                self.end("Controle indisponível ou encerrado · F6 Solicitar");
+                self.end("Controle indisponível · F6 Tentar novamente");
             } else if state == ENABLED {
                 self.label = "Controle ativo · F6 Liberar";
                 let sent = {

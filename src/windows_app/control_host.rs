@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use onedesk::internet::ControlStream;
@@ -11,74 +9,65 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN,
 };
 
-use super::control_wire::{Event, GREETING, PACKET, RESPONSE, reply};
+use super::control_wire::{Event, GREETING, LEGACY_GREETING, PACKET, RESPONSE, reply};
 
-#[derive(Default)]
 pub(super) struct Permission {
-    pub(super) online: bool,
-    request: u64,
-    approved: bool,
+    online: bool,
+    enabled: bool,
     held: Held,
 }
 
 impl Permission {
-    pub(super) fn answer(&mut self, request: u64, allow: bool) {
-        if self.request == request {
-            self.approved = allow;
-            if !allow {
-                self.revoke();
-            }
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            online: false,
+            enabled,
+            held: Held::default(),
         }
     }
 
-    pub(super) fn revoke(&mut self) {
-        self.held.release();
-        self.request = 0;
-        self.approved = false;
+    pub(super) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.held.release();
+        }
+    }
+
+    fn allows_control(&self) -> bool {
+        self.online && self.enabled
     }
 }
 
 pub(super) fn serve(mut stream: ControlStream, permission: &Arc<Mutex<Permission>>) {
     let _ = run(&mut stream, permission);
-    permission.lock().unwrap().revoke();
-    println!("Controle remoto encerrado.");
+    permission.lock().unwrap().held.release();
 }
 
 fn run(stream: &mut ControlStream, permission: &Mutex<Permission>) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
-    if &greeting != GREETING || !single_monitor() {
+    if ![GREETING, LEGACY_GREETING].contains(&&greeting) || !single_monitor() {
         return Err(io::Error::other(
             "Controle exige um monitor único e compatível.",
         ));
     }
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let request = NEXT.fetch_add(1, Ordering::Relaxed);
-    {
-        let mut state = permission.lock().unwrap();
-        if !state.online {
-            return Ok(());
-        }
-        state.request = request;
-    }
-    println!("Solicitação de controle {request}");
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        {
-            let state = permission.lock().unwrap();
-            if state.request != request || Instant::now() >= deadline {
-                return Err(io::Error::other("Controle não autorizado."));
-            }
-            if state.approved {
-                break;
-            }
-        }
-        thread::sleep(Duration::from_millis(25));
+    if !permission.lock().unwrap().allows_control() {
+        return Err(io::Error::other("Controle não habilitado neste PC."));
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
     stream.write_packet(&grant)?;
     println!("Controle remoto ativo.");
+    let result = input_loop(stream, permission, grant);
+    println!("Controle remoto encerrado.");
+    result
+}
+
+fn input_loop(
+    stream: &mut ControlStream,
+    permission: &Mutex<Permission>,
+    grant: [u8; 8],
+) -> io::Result<()> {
     loop {
         let mut packet = [0; PACKET];
         stream.read_packet(&mut packet, Duration::from_secs(3))?;
@@ -87,7 +76,7 @@ fn run(stream: &mut ControlStream, permission: &Mutex<Permission>) -> io::Result
             .ok_or_else(|| io::Error::other("Evento de controle inválido."))?;
         let applied = {
             let mut state = permission.lock().unwrap();
-            if state.request != request || !state.approved || !single_monitor() {
+            if !state.allows_control() || !single_monitor() {
                 return Ok(());
             }
             state.held.apply(event)
@@ -244,17 +233,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approval_is_scoped_to_one_request_and_revocation_clears_it() {
-        let mut permission = Permission {
-            request: 81,
-            ..Permission::default()
-        };
-        permission.answer(80, true);
-        assert!(!permission.approved);
-        permission.answer(81, true);
-        assert!(permission.approved);
-        permission.revoke();
-        permission.answer(81, true);
-        assert!(!permission.approved);
+    fn unattended_control_requires_a_local_opt_in_and_an_active_session() {
+        let mut view_only = Permission::new(false);
+        view_only.set_online(true);
+        assert!(!view_only.allows_control());
+        let mut controlled = Permission::new(true);
+        assert!(!controlled.allows_control());
+        controlled.set_online(true);
+        assert!(controlled.allows_control());
+        controlled.set_online(false);
+        assert!(!controlled.allows_control());
     }
 }

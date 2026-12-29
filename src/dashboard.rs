@@ -80,6 +80,7 @@ struct Dashboard {
     retry_share: nwg::Button,
     copy: nwg::Button,
     control: nwg::Button,
+    unattended_toggle: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
     status: nwg::Label,
@@ -92,7 +93,7 @@ struct Dashboard {
     host: RefCell<Option<Job>>,
     viewer: RefCell<Option<Job>>,
     incoming: Cell<bool>,
-    control_request: Cell<Option<u64>>,
+    unattended: Cell<bool>,
 }
 
 impl Dashboard {
@@ -123,12 +124,6 @@ impl Dashboard {
             label("Acesso remoto", PageTitle, &heading, Text)?,
             label("Conectar a um PC", ConnectTitle, &section, LocalText)?,
             label("Compartilhar minha tela", LocalTitle, &section, LocalText)?,
-            label(
-                "Envie o convite a quem vai visualizar sua tela.",
-                LocalHint,
-                &body,
-                LocalMuted,
-            )?,
         ];
         let share_state = label("", ShareStateText, &strong, Accent)?;
         let library_title = label("Computadores", LibraryTitle, &section, Text)?;
@@ -167,6 +162,7 @@ impl Dashboard {
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Copiar convite", Copy, Primary)?;
         let control = button("Alvo de teste", Control, Secondary)?;
+        let unattended_toggle = button("Ativar controle remoto", Unattended, Secondary)?;
         let reset = button("Revogar convites anteriores", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
@@ -207,6 +203,7 @@ impl Dashboard {
             notice.sender(),
         )?;
         let devices = vault.devices()?;
+        let unattended = vault.profile()?.unattended_control;
         let dashboard = Self {
             join,
             forget,
@@ -217,6 +214,7 @@ impl Dashboard {
             retry_share,
             copy,
             control,
+            unattended_toggle,
             reset,
             stop,
             window,
@@ -246,7 +244,7 @@ impl Dashboard {
             host: RefCell::new(None),
             viewer: RefCell::new(None),
             incoming: Cell::new(false),
-            control_request: Cell::new(None),
+            unattended: Cell::new(unattended),
         };
         dashboard.refresh_list();
         Ok((dashboard, theme))
@@ -322,34 +320,22 @@ impl Dashboard {
                     .set_text("Convite copiado. Envie-o em particular a quem vai visualizar.");
             }
         } else if handle == self.control.handle {
-            if let Some(request) = self.control_request.get() {
-                let allowed = self.confirm(
-                    "Autorizar controle remoto",
-                    "O visualizador conectado poderá usar seu teclado e mouse nesta sessão. Para interromper, use Encerrar sessão. Autorizar agora?",
-                );
-                self.control_request.set(None);
-                let action = if allowed { "allow" } else { "deny" };
-                if let Some(host) = self.host.borrow_mut().as_mut() {
-                    let _ = host.command(&format!("{action} {request}"));
-                }
-                self.refresh_buttons();
-            } else {
-                let launched = std::env::current_exe().and_then(|exe| {
-                    Command::new(exe)
-                        .arg("--control-test-target")
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .spawn()
-                });
-                if let Err(error) = launched {
-                    self.status
-                        .set_text(&format!("Não foi possível abrir o alvo: {error}"));
-                }
+            let launched = std::env::current_exe().and_then(|exe| {
+                Command::new(exe)
+                    .arg("--control-test-target")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+            });
+            if let Err(error) = launched {
+                self.status
+                    .set_text(&format!("Não foi possível abrir o alvo: {error}"));
             }
+        } else if handle == self.unattended_toggle.handle {
+            self.toggle_unattended();
         } else if handle == self.stop.handle {
             self.viewer.borrow_mut().take();
             self.status.set_text("Sessão encerrada.");
             if self.incoming.get() {
-                self.control_request.set(None);
                 let sent = self
                     .host
                     .borrow_mut()
@@ -385,11 +371,36 @@ impl Dashboard {
         self.start(SessionKind::Share, None, None, HOME_STATUS);
     }
 
+    fn toggle_unattended(&self) {
+        let enable = !self.unattended.get();
+        let (title, message) = if enable {
+            (
+                "Ativar controle remoto",
+                "Quem tiver o novo convite poderá usar o teclado e o mouse enquanto o OneDesk estiver aberto. Trocar o convite e ativar o controle neste PC?",
+            )
+        } else {
+            (
+                "Desativar controle remoto",
+                "O controle será desligado, a conexão recebida será encerrada e o convite atual perderá a validade. Continuar?",
+            )
+        };
+        if self.confirm(title, message) {
+            match self.vault.set_unattended_control(enable) {
+                Ok(()) => {
+                    self.unattended.set(enable);
+                    self.restart_sharing();
+                }
+                Err(error) => self
+                    .status
+                    .set_text(&format!("Não foi possível salvar a autorização: {error}")),
+            }
+        }
+    }
+
     fn restart_sharing(&self) {
         self.host.borrow_mut().take();
         self.outgoing.borrow_mut().take();
         self.incoming.set(false);
-        self.control_request.set(None);
         self.start_sharing();
     }
 
@@ -481,14 +492,8 @@ impl Dashboard {
                 }
                 EngineEvent::Waiting => {
                     self.incoming.set(false);
-                    self.control_request.set(None);
                     self.status
                         .set_text("Visualizador desconectado. O compartilhamento continua ativo.");
-                    self.refresh_buttons();
-                }
-                EngineEvent::ControlRequest(id) => {
-                    self.control_request.set(Some(id));
-                    self.status.set_text("O visualizador solicitou controle. Autorize no painel se reconhecer a sessão.");
                     self.refresh_buttons();
                 }
                 EngineEvent::ControlActive => {
@@ -496,7 +501,6 @@ impl Dashboard {
                         .set_text("Controle remoto ativo. Use Encerrar sessão para interromper.");
                 }
                 EngineEvent::ControlEnded => {
-                    self.control_request.set(None);
                     if self.incoming.get() {
                         self.status
                             .set_text("Controle encerrado. O visualizador continua conectado.");
@@ -534,7 +538,6 @@ impl Dashboard {
             if kind == SessionKind::Share {
                 self.outgoing.borrow_mut().take();
                 self.incoming.set(false);
-                self.control_request.set(None);
             }
             if !failed {
                 self.status.set_text("Sessão encerrada.");
@@ -711,13 +714,13 @@ impl Dashboard {
         self.reset.set_enabled(invite_ready || !sharing);
         self.stop.set_enabled(self.session_active());
         self.copy.set_enabled(invite_ready);
-        self.control.set_enabled(self.incoming.get());
         self.control
-            .set_text(if self.control_request.get().is_some() {
-                "Autorizar controle"
-            } else {
-                "Alvo de teste"
-            });
+            .set_enabled(self.incoming.get() && self.unattended.get());
+        self.unattended_toggle.set_text(if self.unattended.get() {
+            "Desativar controle remoto"
+        } else {
+            "Ativar controle remoto"
+        });
         self.favorite.set_enabled(!viewing && selected.is_some());
         self.favorite.set_text(
             if selected.is_some_and(|index| {
@@ -865,7 +868,6 @@ enum EngineEvent {
     Invite(String),
     Viewing,
     Waiting,
-    ControlRequest(u64),
     ControlActive,
     ControlEnded,
     Connected,
@@ -978,12 +980,6 @@ fn read_engine(
                 "Aguardando nova conexão." => EngineEvent::Waiting,
                 "Controle remoto ativo." => EngineEvent::ControlActive,
                 "Controle remoto encerrado." => EngineEvent::ControlEnded,
-                _ if line.starts_with("Solicitação de controle ") => {
-                    let Ok(id) = line["Solicitação de controle ".len()..].parse() else {
-                        continue;
-                    };
-                    EngineEvent::ControlRequest(id)
-                }
                 "Tela conectada." => EngineEvent::Connected,
                 _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {

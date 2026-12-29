@@ -153,31 +153,22 @@ fn host_online() -> Result<()> {
 }
 
 fn dashboard_host() -> Result<()> {
+    let profile = crate::devices::Vault::open()?.profile()?;
     let active = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
     let stopping = Arc::clone(&active);
-    let permission = Arc::new(Mutex::new(control_host::Permission::default()));
+    let permission = Arc::new(Mutex::new(control_host::Permission::new(
+        profile.unattended_control,
+    )));
     let commands = Arc::clone(&permission);
     watch_dashboard(move |command| match command {
         None | Some("disconnect") => {
-            {
-                let mut permission = commands.lock().unwrap();
-                permission.online = false;
-                permission.revoke();
-            }
+            commands.lock().unwrap().set_online(false);
             if let Some(close) = stopping.lock().unwrap().take() {
                 close();
             }
         }
-        Some(line) => {
-            if let Some((action, request)) = line.split_once(' ')
-                && matches!(action, "allow" | "deny")
-                && let Ok(request) = request.parse()
-            {
-                commands.lock().unwrap().answer(request, action == "allow");
-            }
-        }
+        Some(_) => {}
     });
-    let profile = crate::devices::Vault::open()?.profile()?;
     let connection = Internet::bind_saved_host(&profile.key)?;
     println!("{}", connection.invite_with_direct(&profile.code)?);
     connection.serve(&profile.code, |stream| {
@@ -185,7 +176,7 @@ fn dashboard_host() -> Result<()> {
         println!("Visualizador autorizado.");
         let close = stream.closer();
         let control = stream.control_channel(false);
-        permission.lock().unwrap().online = true;
+        permission.lock().unwrap().set_online(true);
         let grant = Arc::clone(&permission);
         let worker = thread::spawn(move || {
             while let Ok(stream) = control() {
@@ -196,11 +187,7 @@ fn dashboard_host() -> Result<()> {
         let profile = stream.watch_profile();
         let result = share_session(stream, true, latency, profile);
         active.lock().unwrap().take();
-        {
-            let mut permission = permission.lock().unwrap();
-            permission.online = false;
-            permission.revoke();
-        }
+        permission.lock().unwrap().set_online(false);
         close();
         let _ = worker.join();
         match result {

@@ -1,6 +1,6 @@
 # OneDesk
 
-Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. Nas conexões pelo painel, o visualizador Windows pode solicitar controle de teclado e mouse ao transmissor. O Android funciona como visualizador.
+Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet. O transmissor captura a saída de vídeo selecionada pelo DXGI e atende um visualizador por sessão. Nas conexões pelo painel, o visualizador Windows pode usar teclado e mouse quando o controle estiver habilitado no transmissor. O Android funciona como visualizador.
 
 ## Instalar no Windows x64
 
@@ -36,9 +36,9 @@ A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem
 
 ## Controlar um PC Windows e medir a resposta
 
-1. Atualize os dois PCs, conecte pelo painel e pressione **F6** no visualizador.
-2. No computador que transmite, selecione **Autorizar controle** e confirme. O título da janela do visualizador indica quando teclado e mouse estão ativos. **F6** libera o controle no visualizador, e **Encerrar sessão** interrompe a conexão no transmissor.
-3. No transmissor, abra **Alvo de teste**. Pressione **F8** no visualizador e clique no centro do alvo colorido. Espere cada troca de cor antes de clicar novamente. Pressione **F8** para salvar antes dos 60 segundos e **F9** para abrir a pasta dos relatórios.
+1. No PC que será controlado, abra o OneDesk, selecione **Ativar controle remoto** e confirme uma vez. O convite anterior perde a validade. Copie o novo convite e compartilhe apenas com quem poderá usar teclado e mouse.
+2. No outro PC Windows, conecte com o novo convite. O controle ativa automaticamente e aparece no título do visualizador. **F6** pausa ou reativa o controle no visualizador. No transmissor, **Desativar controle remoto** derruba a sessão recebida e invalida o convite de controle.
+3. Para o diagnóstico, abra **Alvo de teste** no transmissor. Pressione **F8** no visualizador e clique no centro do alvo colorido. Espere cada troca de cor antes de clicar novamente. Pressione **F8** para salvar antes dos 60 segundos e **F9** para abrir a pasta dos relatórios.
 
 O relatório de vídeo continua registrando quadros, rota, integridade e latência. O arquivo com sufixo `.controle.csv` registra o tempo até a confirmação do comando, o processamento no transmissor e, para cliques no alvo em modo nativo, o tempo até o quadro de resposta ser enviado à janela do visualizador. O diagnóstico inclui cliques, rolagem, teclas e erros de confirmação, sem guardar quais teclas foram digitadas. Use `python scripts/analyze-diagnostic.py RELATORIO.csv` para ler o resumo. O tempo visual medido termina no envio do quadro à janela, antes da atualização física do monitor.
 

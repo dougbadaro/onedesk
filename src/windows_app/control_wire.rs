@@ -1,4 +1,5 @@
-pub(super) const GREETING: &[u8; 8] = b"ODCTRL01";
+pub(super) const GREETING: &[u8; 8] = b"ODCTRL02";
+pub(super) const LEGACY_GREETING: &[u8; 8] = b"ODCTRL01";
 pub(super) const PACKET: usize = 22;
 pub(super) const RESPONSE: usize = 9;
 
