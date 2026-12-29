@@ -7,9 +7,10 @@ pub(super) enum Slot {
     Mark,
     Brand,
     Updates,
-    PageTitle,
+    HomeTab,
+    SessionTab,
+    Viewport,
     ConnectionBar,
-    ConnectTitle,
     InviteLabel,
     InviteShell,
     Invite,
@@ -69,10 +70,6 @@ impl Layout {
         let edge = ((w - 1120) / 2).max(24);
         let right = w - edge;
         let span = right - edge;
-        let left_card = (span - 18) * 55 / 100;
-        let share_x = edge + left_card + 18;
-        let share_width = right - share_x;
-        let form_width = left_card - 40;
         let footer = self.height - 48;
         let list_top = 403;
         let list_end = (footer - 52).min(list_top + 244);
@@ -80,31 +77,27 @@ impl Layout {
         match slot {
             Toolbar => (0, 0, w, 58),
             Mark => (edge, 11, 36, 36),
-            Brand => (edge + 47, 14, 174, 30),
+            Brand => (edge + 47, 14, 112, 30),
             Updates => (right - 190, 12, 190, 34),
-            PageTitle => (edge, 79, span, 37),
-            ConnectionBar => (edge, 126, left_card, 213),
-            ConnectTitle => (edge + 20, 141, form_width, 26),
-            InviteLabel => (edge + 21, 177, form_width, 20),
-            InviteShell => (edge + 20, 200, form_width, 40),
-            Invite => (edge + 32, 206, form_width - 96, 28),
-            Paste => (edge + left_card - 88, 203, 65, 34),
-            NameLabel => (edge + 21, 247, form_width, 20),
-            NameShell => (edge + 20, 272, form_width - 112, 40),
-            Name => (edge + 32, 278, form_width - 136, 28),
-            Connect => (edge + left_card - 121, 272, 101, 40),
-            LocalPanel => (share_x, 126, share_width, 213),
-            LocalTitle => (share_x + 20, 141, share_width - 40, 26),
-            ShareStateText => (share_x + 20, 182, share_width - 40, 28),
-            LocalHint => (share_x + 20, 215, share_width - 40, 39),
-            Copy => (share_x + 20, 272, (share_width - 48) / 2, 40),
-            Control => (
-                right - 20 - (share_width - 48) / 2,
-                272,
-                (share_width - 48) / 2,
-                40,
-            ),
-            Revoke => (share_x + 20, 313, share_width - 40, 23),
+            HomeTab => (edge + 165, 12, 89, 34),
+            SessionTab => (edge + 261, 12, 103, 34),
+            Viewport => (0, 124, w, (footer - 124).max(1)),
+            ConnectionBar => (edge, 67, span, 48),
+            InviteLabel => (edge + 13, 81, 112, 20),
+            InviteShell => (edge + 130, 73, span - 250, 36),
+            Invite => (edge + 141, 78, span - 426, 26),
+            Paste => (right - 276, 75, 152, 32),
+            Connect => (right - 110, 73, 100, 36),
+            LocalPanel => (edge, 143, span, 181),
+            LocalTitle => (edge + 20, 160, span - 360, 39),
+            ShareStateText => (edge + 20, 210, span - 360, 26),
+            LocalHint => (edge + 20, 246, span - 365, 42),
+            Copy => (right - 316, 166, 139, 36),
+            Control => (right - 166, 166, 146, 36),
+            Revoke => (right - 316, 210, 296, 27),
+            NameLabel => (right - 316, 244, 296, 20),
+            NameShell => (right - 316, 269, 296, 36),
+            Name => (right - 304, 274, 272, 25),
             LibraryTitle => (edge, 355, 164, 27),
             Recent => (edge + 166, 352, 93, 33),
             Favorites => (edge + 265, 352, 96, 33),
@@ -149,9 +142,10 @@ mod tests {
                 Mark,
                 Brand,
                 Updates,
-                PageTitle,
+                HomeTab,
+                SessionTab,
+                Viewport,
                 ConnectionBar,
-                ConnectTitle,
                 InviteLabel,
                 InviteShell,
                 Invite,
@@ -201,8 +195,6 @@ mod tests {
             for (left, right) in [
                 (Brand, Updates),
                 (Invite, Paste),
-                (NameShell, Connect),
-                (Connect, LocalPanel),
                 (Copy, Control),
                 (LibraryTitle, Recent),
                 (Recent, Favorites),
@@ -224,8 +216,8 @@ mod tests {
     fn maximized_dashboard_uses_a_centered_content_width_and_a_bounded_list() {
         let large = Layout::new(1920, 1040);
         let extra_wide = Layout::new(2560, 1440);
-        assert_eq!(large.rect(Slot::PageTitle), (400, 79, 1120, 37));
-        assert_eq!(extra_wide.rect(Slot::PageTitle), (720, 79, 1120, 37));
+        assert_eq!(large.rect(Slot::ConnectionBar), (400, 67, 1120, 48));
+        assert_eq!(extra_wide.rect(Slot::ConnectionBar), (720, 67, 1120, 48));
         assert_eq!(large.rect(Slot::Devices).3, 244);
         assert_eq!(
             large.rect(Slot::Devices).3,

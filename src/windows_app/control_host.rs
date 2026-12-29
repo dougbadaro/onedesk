@@ -9,7 +9,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN,
 };
 
-use super::control_wire::{Event, GREETING, LEGACY_GREETING, PACKET, RESPONSE, reply};
+use super::control_wire::{
+    Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE, reply,
+};
+use super::probe::HostProbe;
 
 #[derive(Default)]
 pub(super) struct Permission {
@@ -30,15 +33,24 @@ impl Permission {
     }
 }
 
-pub(super) fn serve(mut stream: ControlStream, permission: &Arc<Mutex<Permission>>) {
-    let _ = run(&mut stream, permission);
+pub(super) fn serve(
+    mut stream: ControlStream,
+    permission: &Arc<Mutex<Permission>>,
+    probes: &HostProbe,
+) {
+    let _ = run(&mut stream, permission, probes);
+    probes.clear();
     permission.lock().unwrap().held.release();
 }
 
-fn run(stream: &mut ControlStream, permission: &Mutex<Permission>) -> io::Result<()> {
+fn run(
+    stream: &mut ControlStream,
+    permission: &Mutex<Permission>,
+    probes: &HostProbe,
+) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
-    if ![GREETING, LEGACY_GREETING].contains(&&greeting) || !single_monitor() {
+    if ![GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting) || !single_monitor() {
         return Err(io::Error::other(
             "Controle exige um monitor único e compatível.",
         ));
@@ -50,7 +62,12 @@ fn run(stream: &mut ControlStream, permission: &Mutex<Permission>) -> io::Result
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
     stream.write_packet(&grant)?;
     println!("Controle remoto ativo.");
-    let result = input_loop(stream, permission, grant);
+    let result = input_loop(
+        stream,
+        permission,
+        grant,
+        (&greeting == GREETING).then_some(probes),
+    );
     println!("Controle remoto encerrado.");
     result
 }
@@ -59,17 +76,36 @@ fn input_loop(
     stream: &mut ControlStream,
     permission: &Mutex<Permission>,
     grant: [u8; 8],
+    probes: Option<&HostProbe>,
 ) -> io::Result<()> {
     loop {
         let mut packet = [0; PACKET];
         stream.read_packet(&mut packet, Duration::from_secs(3))?;
         let received = Instant::now();
+        let flag = if probes.is_some() {
+            std::mem::take(&mut packet[PACKET - 1])
+        } else {
+            0
+        };
         let (id, event) = Event::decode(packet, grant)
             .ok_or_else(|| io::Error::other("Evento de controle inválido."))?;
         let applied = {
             let mut state = permission.lock().unwrap();
             if !state.allows_control() || !single_monitor() {
                 return Ok(());
+            }
+            if let Some(probes) = probes
+                && id != 0
+                && flag != 0
+                && let Event::Point {
+                    x,
+                    y,
+                    button: 1,
+                    down: true,
+                    ..
+                } = event
+            {
+                probes.arm(id, x, y, flag, received);
             }
             state.held.apply(event)
         };

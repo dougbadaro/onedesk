@@ -27,8 +27,8 @@ Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos d
 ## Compartilhar pela internet
 
 1. Abra o OneDesk em ambos os PCs. O painel fica disponível para receber conexões assim que preparar o convite.
-2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem pode controlar este PC. No outro PC, clique em **Colar**, informe um nome se quiser e escolha **Conectar**.
-3. Nas próximas sessões, mantenha o OneDesk aberto no transmissor e dê dois cliques no nome dele em **Computadores** no visualizador.
+2. No primeiro pareamento, clique em **Copiar convite** e compartilhe o convite em particular com quem pode controlar este PC. Cole-o na barra superior do outro PC ou clique em **Colar e conectar**. A transmissão aparece na aba **Sessão** da mesma janela.
+3. O OneDesk salva o computador após receber a primeira imagem. Para reconectar, abra **Início** e dê dois cliques no nome dele em **Computadores**. O painel permite voltar ao início com uma sessão aberta.
 
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, feche o OneDesk. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
@@ -42,6 +42,8 @@ A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem
 Ao atualizar para a v0.5.10, os convites que davam acesso apenas à visualização são substituídos uma vez. Para esses computadores, copie e salve o novo convite.
 
 O relatório de vídeo continua registrando quadros, rota, integridade e latência. O arquivo com sufixo `.controle.csv` registra o tempo até a confirmação do comando, o processamento no transmissor e, para cliques no alvo em modo nativo, o tempo até o quadro de resposta ser enviado à janela do visualizador. O diagnóstico inclui cliques, rolagem, teclas e erros de confirmação, sem guardar quais teclas foram digitadas. Use `python scripts/analyze-diagnostic.py RELATORIO.csv` para ler o resumo. O tempo visual medido termina no envio do quadro à janela, antes da atualização física do monitor.
+
+Com ambos os PCs atualizados, o mesmo clique no alvo também registra a fila de entrada do visualizador, o tempo entre o comando chegar ao PC remoto e a troca de cor ser capturada, e se a captura usou DXGI ou GDI. O trecho da captura até a janela é estimado a partir do tempo de ida e volta do controle, pois os relógios dos dois PCs são independentes. Se faltar a amostra correspondente da captura, o trecho estimado fica em branco e o tempo total continua disponível.
 
 O transmissor precisa estar desbloqueado e com um monitor ativo nesta versão. O controle usa as permissões normais do Windows para teclado e mouse, inclusive as restrições para aplicativos elevados.
 

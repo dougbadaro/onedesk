@@ -80,8 +80,11 @@ def show_input(path, rows):
         ("Entrada até confirmação", "input_ack_us"),
         ("Processamento no transmissor", "host_apply_us"),
         ("Clique até envio do quadro para exibição", "input_to_visual_us"),
+        ("Fila de entrada no visualizador", "viewer_queue_us"),
+        ("Entrada recebida até captura no PC remoto", "host_capture_us"),
+        ("Captura até envio à janela (estimativa)", "capture_to_view_estimate_us"),
     ]:
-        values = [int(row[key]) / 1000 for row in rows if row[key] and row["result"] != "rejected"]
+        values = [int(row[key]) / 1000 for row in rows if row.get(key) and row["result"] != "rejected"]
         if values:
             print(f"{label}: média {mean(values):.2f} ms, p50 {median(values):.2f} ms, "
                   f"p95 {p95(values):.2f} ms, máximo {max(values):.2f} ms ({len(values)} amostras)")

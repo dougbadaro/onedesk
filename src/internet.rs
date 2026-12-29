@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
@@ -27,6 +28,7 @@ const LATENCY_TAG: &[u8; 6] = b"odlat1";
 const LATENCY_DETAILS_TAG: &[u8; 6] = b"odlat2";
 const LATENCY_REPORT_TAG: &[u8; 6] = b"odlat3";
 const PROFILE_TAG: &[u8; 6] = b"odvid1";
+const CAPTURE_TAG: &[u8; 6] = b"odcap1";
 
 pub struct Invitation {
     address: EndpointAddr,
@@ -304,6 +306,22 @@ pub struct InternetStream {
 
 impl InternetStream {
     #[cfg(windows)]
+    pub fn capture_probe_sender(&self) -> impl Fn(CaptureProbe) + use<> {
+        let connection = self.connection.clone();
+        move |probe| {
+            let mut packet = CAPTURE_TAG.to_vec();
+            for value in [
+                probe.id,
+                probe.sequence,
+                probe.host_capture_us,
+                probe.backend,
+            ] {
+                packet.extend_from_slice(&value.to_be_bytes());
+            }
+            let _ = connection.send_datagram(packet.into());
+        }
+    }
+    #[cfg(windows)]
     pub fn split_video(self) -> (impl Write + Send + 'static, impl Read + Send + 'static) {
         (
             StreamWriter(self.send, self.runtime.clone()),
@@ -406,8 +424,17 @@ impl InternetStream {
         let connection = self.connection.clone();
         let latest = Latency::default();
         let output = latest.0.clone();
+        let probes = latest.1.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
+                if let Some(probe) = parse_capture_probe(&packet) {
+                    let mut probes = probes.lock().unwrap();
+                    if probes.len() >= 128 {
+                        probes.pop_front();
+                    }
+                    probes.push_back(probe);
+                    continue;
+                }
                 let Some((sequence, reading)) = parse_latency(&packet) else {
                     continue;
                 };
@@ -598,10 +625,24 @@ pub struct LatencyWindow {
 
 type RecentReading = Option<(Instant, u32, LatencyReading)>;
 
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureProbe {
+    pub id: u32,
+    pub sequence: u32,
+    pub host_capture_us: u32,
+    pub backend: u32,
+}
+
 #[derive(Default)]
-pub struct Latency(Arc<Mutex<RecentReading>>);
+pub struct Latency(
+    Arc<Mutex<RecentReading>>,
+    Arc<Mutex<VecDeque<CaptureProbe>>>,
+);
 
 impl Latency {
+    pub fn take_capture_probes(&self) -> Vec<CaptureProbe> {
+        self.1.lock().unwrap().drain(..).collect()
+    }
     pub fn millis(&self) -> Option<u32> {
         self.reading().map(|reading| reading.millis)
     }
@@ -613,6 +654,18 @@ impl Latency {
             .filter(|(at, _, _)| at.elapsed() < Duration::from_secs(10))
             .map(|(_, _, reading)| reading)
     }
+}
+
+fn parse_capture_probe(packet: &[u8]) -> Option<CaptureProbe> {
+    let values: &[u8; 16] = packet.strip_prefix(CAPTURE_TAG)?.try_into().ok()?;
+    let [id, sequence, host_capture_us, backend] = [0, 4, 8, 12]
+        .map(|offset| u32::from_be_bytes(values[offset..offset + 4].try_into().unwrap()));
+    Some(CaptureProbe {
+        id,
+        sequence,
+        host_capture_us,
+        backend,
+    })
 }
 
 fn parse_latency(packet: &[u8]) -> Option<(u32, LatencyReading)> {

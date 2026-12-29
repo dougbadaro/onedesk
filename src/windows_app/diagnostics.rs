@@ -30,6 +30,11 @@ pub(super) struct ControlSample {
     pub ack_us: Option<u128>,
     pub host_us: Option<u32>,
     pub visual: Option<(u32, u128)>,
+    pub viewer_queue_us: Option<u128>,
+    pub host_capture_us: Option<u32>,
+    pub capture_to_view_us: Option<u128>,
+    pub network_uncertainty_us: Option<u128>,
+    pub capture_backend: Option<u32>,
 }
 fn directory() -> io::Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
@@ -169,6 +174,11 @@ impl Report {
             ack_us,
             host_us,
             visual,
+            viewer_queue_us,
+            host_capture_us,
+            capture_to_view_us,
+            network_uncertainty_us,
+            capture_backend,
         } = sample;
         if self.control_log.is_none() {
             let path = self
@@ -179,19 +189,31 @@ impl Report {
                 BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
             writeln!(
                 log,
-                "elapsed_ms,event_id,route,event,result,input_ack_us,host_apply_us,visual_frame,input_to_visual_us"
+                concat!(
+                    "elapsed_ms,event_id,route,event,result,input_ack_us,host_apply_us,visual_frame,input_to_visual_us,",
+                    "viewer_queue_us,host_capture_us,capture_to_view_estimate_us,half_control_rtt_us,capture_backend"
+                )
             )?;
             self.control_log = Some(log);
         }
         let (frame, visible_us) = visual.unzip();
         writeln!(
             self.control_log.as_mut().unwrap(),
-            "{},{id},{route},{kind},{result},{},{},{},{}",
+            "{},{id},{route},{kind},{result},{},{},{},{},{},{},{},{},{}",
             self.started.elapsed().as_millis(),
             ack_us.map_or_else(String::new, |x| x.to_string()),
             host_us.map_or_else(String::new, |x| x.to_string()),
             frame.map_or_else(String::new, |x| x.to_string()),
-            visible_us.map_or_else(String::new, |x| x.to_string())
+            visible_us.map_or_else(String::new, |x| x.to_string()),
+            viewer_queue_us.map_or_else(String::new, |x| x.to_string()),
+            host_capture_us.map_or_else(String::new, |x| x.to_string()),
+            capture_to_view_us.map_or_else(String::new, |x| x.to_string()),
+            network_uncertainty_us.map_or_else(String::new, |x| x.to_string()),
+            match capture_backend {
+                Some(1) => "DXGI",
+                Some(2) => "GDI",
+                _ => "",
+            }
         )
     }
 }
@@ -217,6 +239,11 @@ mod tests {
                 ack_us: Some(27300),
                 host_us: Some(850),
                 visual: Some((23, 55000)),
+                viewer_queue_us: Some(400),
+                host_capture_us: Some(3000),
+                capture_to_view_us: Some(38500),
+                network_uncertainty_us: Some(13100),
+                capture_backend: Some(1),
             })
             .unwrap();
         report.finish().unwrap();
@@ -230,7 +257,10 @@ mod tests {
         assert_eq!(rows[0].len(), rows[1].len());
         assert_eq!(
             &rows[1][1..],
-            ["7", "1", "click", "visual", "27300", "850", "23", "55000"]
+            [
+                "7", "1", "click", "visual", "27300", "850", "23", "55000", "400", "3000", "38500",
+                "13100", "DXGI"
+            ]
         );
     }
 

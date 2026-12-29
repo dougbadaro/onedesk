@@ -81,13 +81,18 @@ pub(super) struct Theme {
     canvas: Brush,
     toolbar: Brush,
     library: Rc<Cell<LibrarySurface>>,
+    session_page: Rc<Cell<bool>>,
     panel: Brush,
     field: Brush,
     mark: nwg::Icon,
 }
 
 impl Theme {
-    pub(super) fn new(mark: nwg::Icon, library: Rc<Cell<LibrarySurface>>) -> Self {
+    pub(super) fn new(
+        mark: nwg::Icon,
+        library: Rc<Cell<LibrarySurface>>,
+        session_page: Rc<Cell<bool>>,
+    ) -> Self {
         Self {
             controls: Vec::new(),
             labels: Vec::new(),
@@ -95,6 +100,7 @@ impl Theme {
             canvas: Brush::new(BACKGROUND),
             toolbar: Brush::new(TOOLBAR),
             library,
+            session_page,
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
             mark,
@@ -156,7 +162,9 @@ impl Theme {
                         .iter()
                         .find(|(id, _)| *id == item.hwndItem)
                         .map(|(_, slot)| match slot {
-                            Slot::Updates | Slot::Stop => TOOLBAR,
+                            Slot::Updates | Slot::Stop | Slot::HomeTab | Slot::SessionTab => {
+                                TOOLBAR
+                            }
                             Slot::Paste => FIELD,
                             Slot::Recent | Slot::Favorites | Slot::Grid | Slot::Rows => BACKGROUND,
                             _ => PANEL,
@@ -243,11 +251,31 @@ impl Theme {
             LibrarySurface::Devices => Slot::DevicesPanel,
             LibrarySurface::Updates => Slot::UpdateSurface,
         };
-        for slot in [Slot::ConnectionBar, Slot::LocalPanel, library] {
-            rounded_surface(dc, &metrics.rect(slot), metrics.pixels(24), PANEL, BORDER);
-        }
-        for slot in [Slot::InviteShell, Slot::NameShell] {
-            rounded_surface(dc, &metrics.rect(slot), metrics.pixels(15), FIELD, BORDER);
+        rounded_surface(
+            dc,
+            &metrics.rect(Slot::ConnectionBar),
+            metrics.pixels(21),
+            PANEL,
+            BORDER,
+        );
+        rounded_surface(
+            dc,
+            &metrics.rect(Slot::InviteShell),
+            metrics.pixels(14),
+            FIELD,
+            BORDER,
+        );
+        if !self.session_page.get() {
+            for slot in [Slot::LocalPanel, library] {
+                rounded_surface(dc, &metrics.rect(slot), metrics.pixels(24), PANEL, BORDER);
+            }
+            rounded_surface(
+                dc,
+                &metrics.rect(Slot::NameShell),
+                metrics.pixels(15),
+                FIELD,
+                BORDER,
+            );
         }
         let mark = metrics.rect(Slot::Mark);
         unsafe {

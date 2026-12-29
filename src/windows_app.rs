@@ -2,23 +2,26 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
+use minifb::{Key, ScaleMode, WindowOptions};
 use onedesk::internet::{FrameLatency, Internet, InternetStream, Latency, VideoPreference};
 use onedesk::protocol::{self, NativeDecoder};
 use onedesk::session::{self, CODE_LEN, Identity, Result};
 
-use crate::capture::DesktopCapture;
+use crate::capture::{Captured, CapturedFrame, LatestCapture};
 
 mod control_host;
 mod control_view;
 mod control_wire;
 mod diagnostics;
+mod probe;
 mod video_feedback;
+mod viewer_window;
 use video_feedback::{Acknowledged, Feedback, SentFrame};
 
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
@@ -38,13 +41,17 @@ pub fn run() -> Result<()> {
                 Ok(())
             }
             Some("host-online") => host_online(),
-            Some("view-online") => view_online(false),
+            Some("view-online") => view_online(false, None),
             Some("--menu") => menu(),
             Some("--dashboard-host") => dashboard_host(),
-            Some("--dashboard-view") => view_online(true),
             Some("--control-test-target") => control_view::test_target(),
             _ => Err(USAGE.into()),
         };
+    }
+    if let [mode, parent] = args.as_slice()
+        && mode == "--dashboard-view"
+    {
+        return view_online(true, Some(parent.to_str().ok_or(USAGE)?.parse()?));
     }
     let [mode, endpoint, certificate] = args.as_slice() else {
         return Err(USAGE.into());
@@ -75,7 +82,7 @@ fn menu() -> Result<()> {
             "1" => menu_session(true),
             "2" => menu_session(false),
             "3" => host_online(),
-            "4" => view_online(false),
+            "4" => view_online(false, None),
             _ => {
                 eprintln!("Digite 1, 2, 3, 4 ou 0.");
                 continue;
@@ -176,14 +183,16 @@ fn dashboard_host() -> Result<()> {
         println!("Visualizador autorizado.");
         let close = stream.closer();
         let control = stream.control_channel(false);
+        let probes = probe::HostProbe::default();
+        let input_probes = probes.clone();
         permission.lock().unwrap().set_online(true);
         let grant = Arc::clone(&permission);
         let worker = thread::spawn(move || {
             while let Ok(stream) = control() {
-                control_host::serve(stream, &grant);
+                control_host::serve(stream, &grant, &input_probes);
             }
         });
-        let result = share_internet_session(stream);
+        let result = share_internet_session(stream, Some(probes));
         active.lock().unwrap().take();
         permission.lock().unwrap().set_online(false);
         close();
@@ -206,10 +215,10 @@ fn share_online(connection: Internet, code: &[u8; CODE_LEN]) -> Result<()> {
     println!("Aguardando o visualizador. Ctrl+C encerra o compartilhamento.");
     let stream = connection.accept(code)?;
     println!("Visualizador autorizado.");
-    complete_share(share_internet_session(stream))
+    complete_share(share_internet_session(stream, None))
 }
 
-fn view_online(saved_route: bool) -> Result<()> {
+fn view_online(saved_route: bool, parent: Option<usize>) -> Result<()> {
     let Some(text) = prompt("Cole a linha completa do convite (Enter cancela): ")?
         .filter(|text| !text.is_empty())
     else {
@@ -236,7 +245,7 @@ fn view_online(saved_route: bool) -> Result<()> {
         control: saved_route.then(|| Arc::new(stream.control_channel(true)) as control_view::Open),
     };
     (network.profile)(NATIVE_PROFILE);
-    let result = display(stream, close, Some(network));
+    let result = display(stream, close, Some(network), parent);
     connection.close();
     result
 }
@@ -291,6 +300,7 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         |_, _| {},
         VideoPreference::default(),
         video_feedback::synchronous,
+        |_, _, _, _| {},
     ))
 }
 
@@ -299,14 +309,27 @@ enum ShareEnd {
     Connection(io::Error),
 }
 
-fn share_internet_session(stream: InternetStream) -> ShareEnd {
+fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProbe>) -> ShareEnd {
     let latency = stream.latency_sender();
     let profile = stream.watch_profile();
+    let send_probe = stream.capture_probe_sender();
     let (writer, reader) = stream.split_video();
     let mut pipeline = video_feedback::Pipeline::new(reader);
-    share_session(writer, true, latency, profile, |_, event| {
-        pipeline.feedback(event)
-    })
+    share_session(
+        writer,
+        true,
+        latency,
+        profile,
+        |_, event| pipeline.feedback(event),
+        |frame, sequence, backend, captured| {
+            if let Some(probe) = probes
+                .as_ref()
+                .and_then(|probes| probes.captured(frame, sequence, backend, captured))
+            {
+                send_probe(probe);
+            }
+        },
+    )
 }
 
 fn complete_share(result: ShareEnd) -> Result<()> {
@@ -333,8 +356,9 @@ fn share_session<W: Write>(
     mut latency: impl FnMut(u32, FrameLatency),
     profile: VideoPreference,
     mut feedback: impl FnMut(&mut W, Feedback) -> io::Result<Option<Acknowledged>>,
+    mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant),
 ) -> ShareEnd {
-    let mut capture = match DesktopCapture::new() {
+    let capture = match LatestCapture::start() {
         Ok(capture) => capture,
         Err(error) => {
             return ShareEnd::Capture(report_capture_failure(&mut stream, error, &mut feedback));
@@ -369,14 +393,18 @@ fn share_session<W: Write>(
             Ok(ack) => update_latency(ack),
             Err(error) => break ShareEnd::Connection(error),
         }
-        match capture.frame() {
-            Ok(Some(frame)) => {
-                let captured = Instant::now();
+        match capture.next() {
+            Ok(Some(Captured {
+                frame,
+                at: captured,
+                backend,
+            })) => {
                 let selected = profile.get();
                 let sent = if internet
                     && matches!(selected, protocol::VideoProfile::Native)
                     && protocol::NativeEncoder::supports(frame.width, frame.height)
                 {
+                    observe_capture(&frame, sequence, backend, captured);
                     native.write(
                         &mut stream,
                         sequence,
@@ -465,6 +493,7 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
             let _ = shutdown.shutdown(Shutdown::Both);
         },
         None,
+        None,
     )
 }
 
@@ -481,6 +510,7 @@ fn display(
     mut stream: impl Read + Write + Send + 'static,
     close: impl FnOnce(),
     network: Option<ViewerNetwork>,
+    parent: Option<usize>,
 ) -> Result<()> {
     println!("Aguardando o primeiro quadro do transmissor...");
     let mut native = NativeDecoder::default();
@@ -489,27 +519,20 @@ fn display(
             protocol::acknowledge_capture_error(&mut stream, error);
         })?;
     // The Windows backend retains the last buffer pointer for later WM_PAINT events.
-    let mut displayed = first;
-    let mut window = Window::new(
-        "OneDesk | Visualizador",
-        960,
-        540,
+    let mut displayed = Rc::new(first);
+    let mut window = viewer_window::ViewerWindow::new(
+        parent,
         WindowOptions {
             resize: true,
             scale_mode: ScaleMode::AspectRatioStretch,
             ..WindowOptions::default()
         },
     )?;
-    window.set_target_fps(0);
     let mut control = network
         .as_ref()
         .and_then(|state| state.control.as_ref())
-        .and_then(|open| control_view::Viewer::new(&window, Arc::clone(open)).ok());
-    window.update_with_buffer(
-        &displayed.frame.pixels,
-        displayed.frame.width,
-        displayed.frame.height,
-    )?;
+        .and_then(|open| control_view::Viewer::new(window.handle(), Arc::clone(open)).ok());
+    window.update(Some(&displayed))?;
     protocol::write_ack(&mut stream, displayed.frame.sequence)?;
     println!("Tela conectada.");
 
@@ -547,7 +570,7 @@ fn display(
     let mut route = 0;
     while window.is_open()
         && (control.as_ref().is_some_and(|control| control.active())
-            || !window.is_key_down(Key::Escape))
+            || !window.pressed(Key::Escape))
     {
         route = match network.as_ref().map_or(Some(true), |state| (state.route)()) {
             Some(true) => 1,
@@ -562,7 +585,12 @@ fn display(
         }
         let reading = network.as_ref().and_then(|state| state.latency.reading());
         if let Some(control) = &mut control {
-            if window.is_key_pressed(Key::F6, KeyRepeat::No) {
+            if let Some(network) = &network {
+                for sample in network.latency.take_capture_probes() {
+                    control.capture_probe(sample);
+                }
+            }
+            if window.pressed(Key::F6) {
                 control.toggle();
             }
             if control
@@ -573,10 +601,10 @@ fn display(
                 report_label = " · Falha ao gravar CSV";
             }
         }
-        if window.is_key_pressed(Key::F9, KeyRepeat::No) && diagnostics::open_directory().is_err() {
+        if window.pressed(Key::F9) && diagnostics::open_directory().is_err() {
             report_label = " · Falha ao abrir a pasta";
         }
-        let toggle = window.is_key_pressed(Key::F8, KeyRepeat::No);
+        let toggle = window.pressed(Key::F8);
         if report
             .as_ref()
             .is_some_and(|active| active.expired() || toggle)
@@ -620,7 +648,7 @@ fn display(
             let elapsed = caption_state
                 .4
                 .map_or_else(String::new, |value| format!(" · {value} ms"));
-            window.set_title(&format!(
+            window.title(&format!(
                 "OneDesk · {path} · {}×{}{mode}{elapsed}{report_label} · F8 Teste · F9 Pasta · {}",
                 caption_state.2, caption_state.3, caption_state.6
             ));
@@ -630,18 +658,17 @@ fn display(
         match frames.recv_timeout(event_interval) {
             Ok((frame, read_time)) => {
                 let started = Instant::now();
-                display = window.update_with_buffer(
-                    &frame.frame.pixels,
-                    frame.frame.width,
-                    frame.frame.height,
-                );
+                let frame = Rc::new(frame);
+                display = window.update(Some(&frame));
                 let submit_time = started.elapsed();
                 if display.is_err() {
                     break;
                 }
                 let sequence = frame.frame.sequence;
                 displayed = frame;
-                if let Some(control) = &mut control {
+                if let Some(control) = &mut control
+                    && window.visible()
+                {
                     control.inspect(&displayed.frame);
                 }
                 if ack_sender.send(sequence).is_err() {
@@ -656,7 +683,12 @@ fn display(
                     report_label = " · Falha ao gravar CSV";
                 }
             }
-            Err(RecvTimeoutError::Timeout) => window.update(),
+            Err(RecvTimeoutError::Timeout) => {
+                display = window.update(None);
+                if display.is_err() {
+                    break;
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 source_closed = true;
                 break;

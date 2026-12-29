@@ -1,0 +1,312 @@
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::ptr::null_mut;
+use std::rc::Rc;
+
+use minifb::{Key, KeyRepeat, Window, WindowOptions};
+use native_windows_gui as nwg;
+use onedesk::{
+    protocol::{Frame, ReceivedFrame},
+    session::Result,
+};
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub(super) enum ViewerWindow {
+    Standalone(Box<Window>),
+    Embedded(Embedded),
+}
+
+impl ViewerWindow {
+    pub(super) fn new(parent: Option<usize>, options: WindowOptions) -> Result<Self> {
+        if let Some(parent) = parent {
+            return Ok(Self::Embedded(Embedded::new(parent as HWND)?));
+        }
+        let mut window = Window::new("OneDesk | Visualizador", 960, 540, options)?;
+        window.set_target_fps(0);
+        Ok(Self::Standalone(Box::new(window)))
+    }
+
+    pub(super) fn handle(&self) -> HWND {
+        match self {
+            Self::Standalone(window) => window.get_window_handle().cast(),
+            Self::Embedded(window) => window.hwnd,
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        match self {
+            Self::Standalone(window) => window.is_open(),
+            Self::Embedded(window) => unsafe { IsWindow(window.hwnd) != 0 },
+        }
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        let hwnd = self.handle();
+        unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+    }
+
+    pub(super) fn pressed(&self, key: Key) -> bool {
+        match self {
+            Self::Standalone(window) => window.is_key_pressed(key, KeyRepeat::No),
+            Self::Embedded(window) => {
+                let index = match key {
+                    Key::Escape => 0,
+                    Key::F6 => 1,
+                    Key::F8 => 2,
+                    Key::F9 => 3,
+                    _ => return false,
+                };
+                let pressed = window.keys.get();
+                window.keys.set(pressed & !(1 << index));
+                pressed & (1 << index) != 0
+            }
+        }
+    }
+
+    pub(super) fn update(&mut self, frame: Option<&Rc<ReceivedFrame>>) -> Result<()> {
+        match self {
+            Self::Standalone(window) => {
+                if let Some(frame) = frame {
+                    window.update_with_buffer(
+                        &frame.frame.pixels,
+                        frame.frame.width,
+                        frame.frame.height,
+                    )?;
+                } else {
+                    window.update();
+                }
+            }
+            Self::Embedded(window) => window.update(frame),
+        }
+        Ok(())
+    }
+
+    pub(super) fn title(&mut self, title: &str) {
+        match self {
+            Self::Standalone(window) => window.set_title(title),
+            Self::Embedded(_) => println!("Estado da aba: {title}"),
+        }
+    }
+}
+
+pub(super) struct Embedded {
+    hwnd: HWND,
+    parent: HWND,
+    handler: nwg::RawEventHandler,
+    frame: Rc<RefCell<Option<Rc<ReceivedFrame>>>>,
+    keys: Rc<Cell<u8>>,
+    size: (i32, i32),
+}
+
+impl Embedded {
+    fn new(parent: HWND) -> Result<Self> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                windows_sys::w!("Tela remota"),
+                WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
+                0,
+                0,
+                1,
+                1,
+                parent,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let keys = Rc::new(Cell::new(0u8));
+        let frame = Rc::new(RefCell::new(None::<Rc<ReceivedFrame>>));
+        let pressed = keys.clone();
+        let pixels = frame.clone();
+        let handle = nwg::ControlHandle::Hwnd(hwnd.cast());
+        let handler =
+            match nwg::bind_raw_event_handler(&handle, 0x10001, move |hwnd, message, w, l| {
+                let hwnd = hwnd.cast();
+                match message {
+                    WM_PAINT => {
+                        let mut paint = PAINTSTRUCT::default();
+                        let dc = unsafe { BeginPaint(hwnd, &mut paint) };
+                        draw(
+                            hwnd,
+                            dc,
+                            pixels.borrow().as_deref().map(|packet| &packet.frame),
+                            true,
+                        );
+                        unsafe {
+                            EndPaint(hwnd, &paint);
+                        }
+                        Some(0)
+                    }
+                    WM_ERASEBKGND => Some(1),
+                    WM_NCHITTEST => Some(HTCLIENT as isize),
+                    WM_LBUTTONDOWN => {
+                        unsafe {
+                            SetFocus(hwnd);
+                        }
+                        None
+                    }
+                    WM_KEYDOWN if l & (1 << 30) == 0 => {
+                        let flag = match w {
+                            0x1b => 1,
+                            0x75 => 2,
+                            0x77 => 4,
+                            0x78 => 8,
+                            _ => 0,
+                        };
+                        pressed.set(pressed.get() | flag);
+                        None
+                    }
+                    _ => None,
+                }
+            }) {
+                Ok(handler) => handler,
+                Err(error) => {
+                    unsafe {
+                        DestroyWindow(hwnd);
+                    }
+                    return Err(error.into());
+                }
+            };
+        let mut window = Self {
+            hwnd,
+            parent,
+            handler,
+            frame,
+            keys,
+            size: (0, 0),
+        };
+        window.update(None);
+        Ok(window)
+    }
+
+    fn update(&mut self, frame: Option<&Rc<ReceivedFrame>>) {
+        let mut client = RECT::default();
+        if unsafe { GetClientRect(self.parent, &mut client) } == 0 {
+            return;
+        }
+        let size = (client.right.max(1), client.bottom.max(1));
+        let resized = self.size != size;
+        if resized {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    size.0,
+                    size.1,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            self.size = size;
+        }
+        if let Some(frame) = frame {
+            let different_size = self.frame.borrow().as_ref().is_none_or(|previous| {
+                (previous.frame.width, previous.frame.height)
+                    != (frame.frame.width, frame.frame.height)
+            });
+            *self.frame.borrow_mut() = Some(frame.clone());
+            if unsafe { IsWindowVisible(self.hwnd) } != 0 {
+                let dc = unsafe { GetDC(self.hwnd) };
+                draw(self.hwnd, dc, Some(&frame.frame), resized || different_size);
+                unsafe {
+                    ReleaseDC(self.hwnd, dc);
+                }
+            }
+        }
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if message.message == WM_QUIT {
+                break;
+            }
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+impl Drop for Embedded {
+    fn drop(&mut self) {
+        let _ = nwg::unbind_raw_event_handler(&self.handler);
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool) {
+    if dc.is_null() {
+        return;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return;
+    }
+    if clear || frame.is_none() {
+        unsafe {
+            FillRect(dc, &rect, GetStockObject(BLACK_BRUSH).cast());
+        }
+    }
+    let Some(frame) = frame else { return };
+    let (x, y, width, height) = fit(rect.right, rect.bottom, frame.width, frame.height);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: frame.width as i32,
+            biHeight: -(frame.height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        StretchDIBits(
+            dc,
+            x,
+            y,
+            width,
+            height,
+            0,
+            0,
+            frame.width as i32,
+            frame.height as i32,
+            frame.pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+
+pub(super) fn fit(
+    client_width: i32,
+    client_height: i32,
+    width: usize,
+    height: usize,
+) -> (i32, i32, i32, i32) {
+    if width == 0 || height == 0 || client_width <= 0 || client_height <= 0 {
+        return (0, 0, 0, 0);
+    }
+    let scale =
+        (f64::from(client_width) / width as f64).min(f64::from(client_height) / height as f64);
+    let width = (width as f64 * scale) as i32;
+    let height = (height as f64 * scale) as i32;
+    (
+        (client_width - width) / 2,
+        (client_height - height) / 2,
+        width,
+        height,
+    )
+}

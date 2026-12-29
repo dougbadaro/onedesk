@@ -1,6 +1,8 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::null_mut;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dxgi_capture_rs::{CaptureError, DXGIManager};
@@ -16,6 +18,87 @@ pub struct CapturedFrame {
     pub height: u32,
 }
 
+pub struct Captured {
+    pub frame: CapturedFrame,
+    pub at: Instant,
+    pub backend: u32,
+}
+
+#[derive(Default)]
+struct LatestState {
+    latest: Option<io::Result<Captured>>,
+    stopped: bool,
+}
+
+pub struct LatestCapture {
+    shared: Arc<(Mutex<LatestState>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl LatestCapture {
+    pub fn start() -> io::Result<Self> {
+        let shared = Arc::<(Mutex<LatestState>, Condvar)>::default();
+        let output = Arc::clone(&shared);
+        let worker = thread::Builder::new()
+            .name("onedesk-capture".to_owned())
+            .spawn(move || {
+                let (state, ready) = &*output;
+                let mut capture = match DesktopCapture::new() {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        state.lock().unwrap().latest = Some(Err(error));
+                        ready.notify_one();
+                        return;
+                    }
+                };
+                loop {
+                    if state.lock().unwrap().stopped {
+                        return;
+                    }
+                    let frame = match capture.frame() {
+                        Ok(None) => continue,
+                        Ok(Some(frame)) => Ok(Captured {
+                            frame,
+                            at: Instant::now(),
+                            backend: capture.backend(),
+                        }),
+                        Err(error) => Err(error),
+                    };
+                    let failed = frame.is_err();
+                    state.lock().unwrap().latest = Some(frame);
+                    ready.notify_one();
+                    if failed {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn next(&self) -> io::Result<Option<Captured>> {
+        let (state, ready) = &*self.shared;
+        let (mut state, _) = ready
+            .wait_timeout_while(state.lock().unwrap(), Duration::from_millis(16), |state| {
+                state.latest.is_none() && !state.stopped
+            })
+            .unwrap();
+        state.latest.take().transpose()
+    }
+}
+
+impl Drop for LatestCapture {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap().stopped = true;
+        self.shared.1.notify_one();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 pub enum DesktopCapture {
     Dxgi {
         capture: Box<DXGIManager>,
@@ -25,6 +108,12 @@ pub enum DesktopCapture {
 }
 
 impl DesktopCapture {
+    pub fn backend(&self) -> u32 {
+        match self {
+            Self::Dxgi { .. } => 1,
+            Self::Gdi(_) => 2,
+        }
+    }
     pub fn new() -> io::Result<Self> {
         match DXGIManager::new(16) {
             Ok(capture) => Ok(Self::Dxgi {
@@ -158,7 +247,7 @@ impl GdiCapture {
     fn frame(&mut self) -> io::Result<CapturedFrame> {
         let now = Instant::now();
         std::thread::sleep(self.next_frame.saturating_duration_since(now));
-        self.next_frame = Instant::now() + Duration::from_millis(66);
+        self.next_frame = Instant::now() + Duration::from_millis(24);
         // GdiFlush completes the draw before the CPU reads the DIB's 32-bit pixels.
         let pixels = unsafe {
             if BitBlt(

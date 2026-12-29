@@ -36,10 +36,29 @@ pub fn run() -> Result<()> {
                 panel.event(event, handle);
             }
         });
+    let paste_target = Rc::downgrade(&dashboard);
     let enter_handlers = [
         style::bind_enter(&dashboard.entered.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.name.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.list.handle, &dashboard.join)?,
+        nwg::bind_raw_event_handler(
+            &dashboard.entered.handle,
+            0x10001,
+            move |_, message, _, _| {
+                if message != windows_sys::Win32::UI::WindowsAndMessaging::WM_PASTE {
+                    return None;
+                }
+                let dashboard = paste_target.upgrade()?;
+                if dashboard.viewer.borrow().is_some() {
+                    return None;
+                }
+                let invitation =
+                    nwg::Clipboard::data_text(&dashboard.window).and_then(extract_invite)?;
+                dashboard.entered.set_text(&invitation);
+                dashboard.start_view(invitation, Some(dashboard.name.text()));
+                Some(0)
+            },
+        )?,
     ];
     dashboard.window.maximize();
     dashboard.window.set_focus();
@@ -60,6 +79,10 @@ pub fn run() -> Result<()> {
 struct Dashboard {
     window: nwg::Window,
     list: nwg::ListView,
+    viewport: nwg::Frame,
+    home_tab: nwg::Button,
+    session_tab: nwg::Button,
+    session_page: Rc<Cell<bool>>,
     _device_icons: [nwg::ImageList; 2],
     visible_devices: RefCell<Vec<usize>>,
     favorites_only: Cell<bool>,
@@ -88,7 +111,8 @@ struct Dashboard {
     stop: nwg::Button,
     status: nwg::Label,
     notice: nwg::Notice,
-    _labels: Vec<nwg::Label>,
+    _chrome_labels: Vec<nwg::Label>,
+    home_labels: Vec<nwg::Label>,
     _fonts: [nwg::Font; 4],
     vault: Vault,
     devices: RefCell<Vec<Device>>,
@@ -113,19 +137,19 @@ impl Dashboard {
         let body = font("Segoe UI", 17, 400)?;
         let strong = font("Segoe UI", 17, 600)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
+        let session_page = Rc::new(Cell::new(false));
         let mut theme = Theme::new(
             icon(include_bytes!("../mobile/assets/encontro.png"), 40)?,
             library_surface.clone(),
+            session_page.clone(),
         );
         use ButtonTone::{Primary, Quiet, Secondary};
         use LabelTone::{Accent, FooterText, LocalMuted, LocalText, Text, ToolbarText};
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
+        let mut chrome_labels = vec![label("OneDesk", Brand, &section, ToolbarText)?];
         let mut labels = vec![
-            label("OneDesk", Brand, &section, ToolbarText)?,
-            label("Acesso remoto", PageTitle, &heading, Text)?,
-            label("Conectar a um PC", ConnectTitle, &section, LocalText)?,
-            label("Compartilhar minha tela", LocalTitle, &section, LocalText)?,
+            label("Este dispositivo", LocalTitle, &heading, LocalText)?,
             label(
                 "O convite dá acesso à tela, ao teclado e ao mouse.",
                 LocalHint,
@@ -140,21 +164,23 @@ impl Dashboard {
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
 
         // Win32 uses the preceding static label as the accessible name of each edit.
-        labels.push(label(
-            "Convite do outro PC",
-            InviteLabel,
-            &strong,
-            LocalMuted,
-        )?);
+        chrome_labels.push(label("Acesso remoto", InviteLabel, &strong, LocalMuted)?);
         let entered = input(
             &window,
             &mut theme,
-            "Cole o convite completo",
+            "Cole o convite do outro PC",
             Invite,
             512,
             &body,
         )?;
-        let paste = button(&window, &mut theme, "Colar", Paste, &strong, Quiet)?;
+        let paste = button(
+            &window,
+            &mut theme,
+            "Colar e conectar",
+            Paste,
+            &strong,
+            Quiet,
+        )?;
         labels.push(self::label(
             &window,
             &mut theme,
@@ -167,6 +193,8 @@ impl Dashboard {
 
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
         let connect = button("Conectar", Connect, Primary)?;
+        let home_tab = button("• Início", HomeTab, Secondary)?;
+        let session_tab = button("Sessão", SessionTab, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Copiar convite", Copy, Primary)?;
         let control = button("Alvo de teste", Control, Secondary)?;
@@ -179,6 +207,12 @@ impl Dashboard {
         let grid = button("Grade", Grid, Quiet)?;
         let rows = button("Lista", Rows, Quiet)?;
         let favorite = button("Favoritar", Favorite, Quiet)?;
+        let mut viewport = nwg::Frame::default();
+        nwg::Frame::builder()
+            .parent(&window)
+            .flags(nwg::FrameFlags::NONE)
+            .build(&mut viewport)?;
+        theme.place(&viewport.handle, Viewport);
 
         let mut list = nwg::ListView::default();
         nwg::ListView::builder()
@@ -220,6 +254,10 @@ impl Dashboard {
             retry_share,
             copy,
             control,
+            viewport,
+            home_tab,
+            session_tab,
+            session_page,
             reset,
             stop,
             window,
@@ -241,7 +279,8 @@ impl Dashboard {
             share_state,
             status,
             notice,
-            _labels: labels,
+            _chrome_labels: chrome_labels,
+            home_labels: labels,
             _fonts: [heading, section, body, strong],
             vault,
             devices: RefCell::new(devices),
@@ -280,9 +319,16 @@ impl Dashboard {
 
     fn button_event(&self, handle: nwg::ControlHandle) {
         if self.updates.toggle_clicked(handle) {
+            if self.updates.open() {
+                self.set_session_page(false);
+            }
             self.refresh_library_visibility();
         } else if self.updates.action_clicked(handle, self.session_active()) {
             nwg::stop_thread_dispatch();
+        } else if handle == self.home_tab.handle {
+            self.set_session_page(false);
+        } else if handle == self.session_tab.handle && self.viewer.borrow().is_some() {
+            self.set_session_page(true);
         } else if handle == self.recent.handle || handle == self.favorites.handle {
             self.favorites_only.set(handle == self.favorites.handle);
             self.refresh_list();
@@ -303,9 +349,7 @@ impl Dashboard {
             match invitation {
                 Some(invitation) => {
                     self.entered.set_text(&invitation);
-                    self.name.set_focus();
-                    self.status
-                        .set_text("Convite colado. Escolha um nome ou conecte para salvar.");
+                    self.start_view(invitation, Some(self.name.text()));
                 }
                 None => self.status.set_text(
                     "Copie o convite no painel do outro computador e tente colar novamente.",
@@ -334,6 +378,7 @@ impl Dashboard {
             }
         } else if handle == self.stop.handle {
             self.viewer.borrow_mut().take();
+            self.set_session_page(false);
             self.status.set_text("Sessão encerrada.");
             if self.incoming.get() {
                 let sent = self
@@ -369,6 +414,20 @@ impl Dashboard {
 
     fn start_sharing(&self) {
         self.start(SessionKind::Share, None, None, HOME_STATUS);
+    }
+
+    fn set_session_page(&self, session: bool) {
+        self.session_page.set(session);
+        if session {
+            self.updates.hide();
+        }
+        self.viewport.set_visible(session);
+        self.home_tab
+            .set_text(if session { "Início" } else { "• Início" });
+        self.session_tab
+            .set_text(if session { "• Sessão" } else { "Sessão" });
+        self.refresh_buttons();
+        self.refresh_library_visibility();
     }
 
     fn restart_sharing(&self) {
@@ -416,10 +475,15 @@ impl Dashboard {
         if slot.borrow().is_some() {
             return;
         }
-        match Job::start(kind, input, remember, self.notice.sender()) {
+        let parent =
+            (kind == SessionKind::View).then(|| self.viewport.handle.hwnd().unwrap() as usize);
+        match Job::start(kind, input, remember, parent, self.notice.sender()) {
             Ok(job) => {
                 *slot.borrow_mut() = Some(job);
                 self.status.set_text(status);
+                if kind == SessionKind::View {
+                    self.set_session_page(true);
+                }
             }
             Err(error) => self
                 .status
@@ -483,7 +547,7 @@ impl Dashboard {
                 }
                 EngineEvent::Remember(device) => {
                     self.status
-                        .set_text("Conectado. A transmissão abriu em uma janela separada.");
+                        .set_text("Conectado. Use a aba Sessão para voltar à tela remota.");
                     if let Some(device) = device {
                         let mut next = self.devices.borrow().clone();
                         let saved = remember(&mut next, &device.name, &device.invitation)
@@ -503,6 +567,11 @@ impl Dashboard {
                         }
                     }
                 }
+                EngineEvent::ViewerStatus(text) => {
+                    if self.session_page.get() {
+                        self.status.set_text(&text);
+                    }
+                }
                 EngineEvent::Error(error) => self.status.set_text(&error),
                 EngineEvent::Connected | EngineEvent::Closed => {}
             }
@@ -512,6 +581,8 @@ impl Dashboard {
             if kind == SessionKind::Share {
                 self.outgoing.borrow_mut().take();
                 self.incoming.set(false);
+            } else {
+                self.set_session_page(false);
             }
             if !failed {
                 self.status.set_text("Sessão encerrada.");
@@ -614,7 +685,7 @@ impl Dashboard {
     }
 
     fn refresh_library_visibility(&self) {
-        let visible = !self.updates.open();
+        let visible = !self.updates.open() && !self.session_page.get();
         let empty = self.visible_devices.borrow().is_empty();
         self.library_surface.set(if !visible {
             LibrarySurface::Updates
@@ -680,11 +751,21 @@ impl Dashboard {
         let sharing = self.host.borrow().is_some();
         let invite_ready = self.outgoing.borrow().is_some();
         let selected = self.selected_device();
+        let home = !self.session_page.get();
+        for label in &self.home_labels {
+            label.set_visible(home);
+        }
+        self.share_state.set_visible(home);
+        self.name.set_visible(home);
+        self.control.set_visible(home);
+        self.reset.set_visible(home);
+        self.session_tab.set_enabled(viewing);
+        self.paste.set_enabled(!viewing);
         self.join.set_enabled(!viewing && selected.is_some());
         self.forget.set_enabled(!viewing && selected.is_some());
         self.connect.set_enabled(!viewing);
-        self.copy.set_visible(sharing);
-        self.retry_share.set_visible(!sharing);
+        self.copy.set_visible(sharing && home);
+        self.retry_share.set_visible(!sharing && home);
         self.reset.set_enabled(invite_ready || !sharing);
         self.stop.set_enabled(self.session_active());
         self.copy.set_enabled(invite_ready);
@@ -840,6 +921,7 @@ enum EngineEvent {
     ControlEnded,
     Connected,
     Remember(Option<Device>),
+    ViewerStatus(String),
     Error(String),
     Closed,
 }
@@ -864,13 +946,18 @@ impl Job {
         kind: SessionKind,
         input: Option<&str>,
         remember: Option<Device>,
+        parent: Option<usize>,
         notice: nwg::NoticeSender,
     ) -> io::Result<Self> {
-        let mut process = Command::new(std::env::current_exe()?)
-            .arg(match kind {
-                SessionKind::Share => "--dashboard-host",
-                SessionKind::View => "--dashboard-view",
-            })
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg(match kind {
+            SessionKind::Share => "--dashboard-host",
+            SessionKind::View => "--dashboard-view",
+        });
+        if let Some(parent) = parent {
+            command.arg(parent.to_string());
+        }
+        let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -949,6 +1036,9 @@ fn read_engine(
                 "Controle remoto ativo." => EngineEvent::ControlActive,
                 "Controle remoto encerrado." => EngineEvent::ControlEnded,
                 "Tela conectada." => EngineEvent::Connected,
+                _ if !errors && line.starts_with("Estado da aba: ") => EngineEvent::ViewerStatus(
+                    line["Estado da aba: ".len()..].chars().take(250).collect(),
+                ),
                 _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {
                     EngineEvent::Error(line.chars().take(250).collect())

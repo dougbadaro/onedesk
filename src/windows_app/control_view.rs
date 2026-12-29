@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use minifb::{Key, MouseButton, Window, WindowOptions};
 use native_windows_gui as nwg;
-use onedesk::{internet::ControlStream, protocol::Frame};
+use onedesk::{
+    internet::{CaptureProbe, ControlStream},
+    protocol::Frame,
+};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -18,13 +21,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::control_wire::{Event, GREETING, RESPONSE};
+use super::control_wire::{Event, GREETING, PREVIOUS_GREETING, RESPONSE};
 use super::diagnostics::{ControlSample, Report};
+use super::probe::{FIRST_COLOR, SECOND_COLOR, marker, opposite};
 use onedesk::session::Result;
 
 pub(super) type Open = Arc<dyn Fn() -> io::Result<ControlStream> + Send + Sync>;
-const FIRST_COLOR: u32 = 0x1961da;
-const SECOND_COLOR: u32 = 0xc22f76;
 const QUEUE: usize = 128;
 const WAITING: u8 = 1;
 const ENABLED: u8 = 2;
@@ -41,8 +43,15 @@ pub(super) struct Viewer {
 
 struct Session {
     state: Arc<AtomicU8>,
-    input: SyncSender<(u32, Event)>,
-    replies: Receiver<Reply>,
+    input: SyncSender<QueuedInput>,
+    replies: Receiver<ControlReport>,
+}
+
+type QueuedInput = (u32, Event, u8);
+
+enum ControlReport {
+    Sent(u32, Instant),
+    Acknowledged(Reply),
 }
 
 struct Reply {
@@ -61,13 +70,15 @@ struct Probe {
     color: Option<u32>,
     reply: Option<Reply>,
     visible: Option<(u32, Instant)>,
+    sent: Option<Instant>,
+    capture: Option<CaptureProbe>,
 }
 
 impl Viewer {
-    pub(super) fn new(window: &Window, open: Open) -> io::Result<Self> {
+    pub(super) fn new(hwnd: HWND, open: Open) -> io::Result<Self> {
         let mut viewer = Self {
             open,
-            hook: Hook::new(window)?,
+            hook: Hook::new(hwnd)?,
             session: None,
             label: "F6 Ativar controle",
             next: 0,
@@ -161,9 +172,16 @@ impl Viewer {
             }
         }
         if let Some(session) = &self.session {
-            for reply in session.replies.try_iter() {
-                if let Some(probe) = self.probes.iter_mut().find(|probe| probe.id == reply.id) {
-                    probe.reply = Some(reply);
+            for response in session.replies.try_iter() {
+                let id = match &response {
+                    ControlReport::Sent(id, _) => *id,
+                    ControlReport::Acknowledged(reply) => reply.id,
+                };
+                if let Some(probe) = self.probes.iter_mut().find(|probe| probe.id == id) {
+                    match response {
+                        ControlReport::Sent(_, instant) => probe.sent = Some(instant),
+                        ControlReport::Acknowledged(reply) => probe.reply = Some(reply),
+                    }
                 }
             }
         }
@@ -171,6 +189,16 @@ impl Viewer {
             self.write_ready(report, route, false)?;
         }
         Ok(())
+    }
+
+    pub(super) fn capture_probe(&mut self, sample: CaptureProbe) {
+        if let Some(probe) = self
+            .probes
+            .iter_mut()
+            .find(|probe| probe.id == sample.id && probe.color.is_some())
+        {
+            probe.capture = Some(sample);
+        }
     }
 
     pub(super) fn inspect(&mut self, frame: &Frame) {
@@ -192,7 +220,14 @@ impl Viewer {
     ) -> io::Result<()> {
         while let Some(probe) = self.probes.front() {
             let complete = probe.reply.as_ref().is_some_and(|ack| {
-                !ack.applied || probe.color.is_none() || probe.visible.is_some()
+                !ack.applied
+                    || probe.color.is_none()
+                    || probe.visible.is_some_and(|(sequence, visible)| {
+                        probe
+                            .capture
+                            .is_some_and(|sample| sample.sequence == sequence)
+                            || visible.elapsed() >= Duration::from_millis(400)
+                    })
             });
             if !finish && !complete && probe.at.elapsed() < Duration::from_secs(3) {
                 break;
@@ -207,6 +242,21 @@ impl Viewer {
                 _ => "visual_timeout",
             };
             let micros = |time: Instant| time.saturating_duration_since(probe.at).as_micros();
+            let captured = probe
+                .capture
+                .zip(probe.visible)
+                .filter(|(sample, (sequence, _))| sample.sequence == *sequence);
+            let (capture_to_view_us, network_uncertainty_us) =
+                match (captured, probe.sent, probe.reply.as_ref()) {
+                    (Some((capture, (_, visible))), Some(sent), Some(ack)) => {
+                        let round_trip = ack.received.saturating_duration_since(sent).as_micros();
+                        let half = round_trip.saturating_sub(u128::from(ack.apply_us)) / 2;
+                        let delay = micros(visible)
+                            .checked_sub(micros(sent) + half + u128::from(capture.host_capture_us));
+                        (delay, delay.map(|_| half))
+                    }
+                    _ => (None, None),
+                };
             report.control(ControlSample {
                 id: probe.id,
                 route,
@@ -215,6 +265,11 @@ impl Viewer {
                 ack_us: probe.reply.as_ref().map(|ack| micros(ack.received)),
                 host_us: probe.reply.map(|ack| ack.apply_us),
                 visual: probe.visible.map(|(seq, at)| (seq, micros(at))),
+                viewer_queue_us: probe.sent.map(micros),
+                host_capture_us: captured.map(|(sample, _)| sample.host_capture_us),
+                capture_to_view_us,
+                network_uncertainty_us,
+                capture_backend: captured.map(|(sample, _)| sample.backend),
             })?;
         }
         Ok(())
@@ -231,6 +286,7 @@ fn feed(
 ) -> std::result::Result<(), &'static str> {
     while let Some((at, event)) = queue.pop_front() {
         let mut id = 0;
+        let mut flag = 0;
         let sample = match event {
             Event::Point {
                 x, y, down: true, ..
@@ -254,6 +310,11 @@ fn feed(
             } else {
                 marker(frame, x, y)
             };
+            flag = match color {
+                Some(FIRST_COLOR) => 1,
+                Some(SECOND_COLOR) => 2,
+                _ => 0,
+            };
             probes.push_back(Probe {
                 id,
                 at,
@@ -263,11 +324,13 @@ fn feed(
                 color,
                 reply: None,
                 visible: None,
+                sent: None,
+                capture: None,
             });
         }
         session
             .input
-            .try_send((id, event))
+            .try_send((id, event, flag))
             .map_err(|_| "Controle interrompido · F6 Solicitar")?;
     }
     Ok(())
@@ -275,16 +338,27 @@ fn feed(
 
 fn connect(
     open: Open,
-    events: Receiver<(u32, Event)>,
-    returning: SyncSender<Reply>,
+    events: Receiver<QueuedInput>,
+    returning: SyncSender<ControlReport>,
     state: &Arc<AtomicU8>,
 ) -> io::Result<()> {
-    let mut stream = open()?;
-    stream.write_packet(GREETING)?;
-    let mut grant = [0; 8];
-    stream.read_packet(&mut grant, Duration::from_secs(28))?;
+    let handshake = |greeting: &[u8; 8]| -> io::Result<_> {
+        let mut stream = open()?;
+        stream.write_packet(greeting)?;
+        let mut grant = [0; 8];
+        stream.read_packet(&mut grant, Duration::from_secs(3))?;
+        Ok((stream, grant))
+    };
+    let ((stream, grant), details) = match handshake(GREETING) {
+        Ok(result) => (result, true),
+        Err(_) if state.load(Ordering::Acquire) == WAITING => {
+            (handshake(PREVIOUS_GREETING)?, false)
+        }
+        Err(error) => return Err(error),
+    };
     let (mut send, mut read) = stream.split();
     let status = state.clone();
+    let acknowledgements = returning.clone();
     thread::spawn(move || {
         loop {
             let mut bytes = [0; RESPONSE];
@@ -296,13 +370,13 @@ fn connect(
             }
             let id = u32::from_be_bytes(bytes[..4].try_into().unwrap());
             if id != 0
-                && returning
-                    .try_send(Reply {
+                && acknowledgements
+                    .try_send(ControlReport::Acknowledged(Reply {
                         id,
                         received: Instant::now(),
                         apply_us: u32::from_be_bytes(bytes[4..8].try_into().unwrap()),
                         applied: bytes[8] == 1,
-                    })
+                    }))
                     .is_err()
             {
                 break;
@@ -323,14 +397,21 @@ fn connect(
             .take()
             .map_or_else(|| events.recv_timeout(Duration::from_millis(250)), Ok)
         {
-            Ok((id, event)) => {
+            Ok((id, event, flag)) => {
                 let event = if event.is_motion() {
                     newest_motion(event, &events, &mut following)
                 } else {
                     event
                 };
                 if state.load(Ordering::Acquire) == ENABLED {
-                    send.write_packet(&event.encode(grant, id))?;
+                    let mut packet = event.encode(grant, id);
+                    if details {
+                        packet[super::control_wire::PACKET - 1] = flag;
+                    }
+                    if id != 0 {
+                        let _ = returning.try_send(ControlReport::Sent(id, Instant::now()));
+                    }
+                    send.write_packet(&packet)?;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -346,12 +427,12 @@ fn connect(
 
 fn newest_motion(
     mut event: Event,
-    queued: &Receiver<(u32, Event)>,
-    following: &mut Option<(u32, Event)>,
+    queued: &Receiver<QueuedInput>,
+    following: &mut Option<QueuedInput>,
 ) -> Event {
-    for (id, next) in queued.try_iter().take(QUEUE) {
+    for (id, next, flag) in queued.try_iter().take(QUEUE) {
         if !next.is_motion() {
-            *following = Some((id, next));
+            *following = Some((id, next, flag));
             break;
         }
         event = next;
@@ -373,8 +454,8 @@ struct Capture {
 }
 
 impl Hook {
-    fn new(window: &Window) -> io::Result<Self> {
-        let handle = nwg::ControlHandle::Hwnd(window.get_window_handle().cast());
+    fn new(hwnd: HWND) -> io::Result<Self> {
+        let handle = nwg::ControlHandle::Hwnd(hwnd.cast());
         let state = Rc::<RefCell<Capture>>::default();
         let capture = Rc::clone(&state);
         let handler = nwg::bind_raw_event_handler(&handle, 0x10000, move |hwnd, msg, w, l| {
@@ -522,36 +603,6 @@ fn normalized(
     Some((axis(x, width), axis(y, height)))
 }
 
-fn opposite(color: u32) -> u32 {
-    if color == FIRST_COLOR {
-        SECOND_COLOR
-    } else {
-        FIRST_COLOR
-    }
-}
-
-fn marker(frame: &Frame, x: u16, y: u16) -> Option<u32> {
-    let x = usize::from(x) * frame.width / 65536;
-    let y = usize::from(y) * frame.height / 65536;
-    let color = frame.pixels.get(y * frame.width + x)? & 0x00ff_ffff;
-    if ![FIRST_COLOR, SECOND_COLOR].contains(&color)
-        || x < 12
-        || y < 12
-        || x + 12 >= frame.width
-        || y + 12 >= frame.height
-    {
-        return None;
-    }
-    for row in [y - 12, y, y + 12] {
-        for col in [x - 12, x, x + 12] {
-            if frame.pixels.get(row * frame.width + col)? & 0x00ff_ffff != color {
-                return None;
-            }
-        }
-    }
-    Some(color)
-}
-
 pub(super) fn test_target() -> Result<()> {
     let (width, height) = (380, 220);
     let mut window = Window::new(
@@ -590,17 +641,17 @@ mod tests {
             down: button != 0,
             wheel: 0,
         };
-        sender.send((0, position(20, 0))).unwrap();
-        sender.send((0, position(30, 0))).unwrap();
-        sender.send((3, position(30, 1))).unwrap();
-        sender.send((0, position(40, 0))).unwrap();
+        sender.send((0, position(20, 0), 0)).unwrap();
+        sender.send((0, position(30, 0), 0)).unwrap();
+        sender.send((3, position(30, 1), 0)).unwrap();
+        sender.send((0, position(40, 0), 0)).unwrap();
         let mut following = None;
         assert_eq!(
             newest_motion(position(10, 0), &queued, &mut following),
             position(30, 0)
         );
-        assert_eq!(following, Some((3, position(30, 1))));
-        assert_eq!(queued.try_recv().unwrap(), (0, position(40, 0)));
+        assert_eq!(following, Some((3, position(30, 1), 0)));
+        assert_eq!(queued.try_recv().unwrap(), (0, position(40, 0), 0));
     }
 
     #[test]
