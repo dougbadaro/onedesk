@@ -23,10 +23,11 @@ fn main() -> std::process::ExitCode {
         .as_deref()
         .is_some_and(|mode| mode == "--dashboard-host" || mode == "--dashboard-view");
     if !engine {
-        velopack::VelopackApp::build().run();
+        velopack::VelopackApp::build()
+            .set_auto_apply_on_startup(false)
+            .run();
     }
     if mode.is_none() {
-        updates::check_in_background();
         if let Err(error) = dashboard::run() {
             native_windows_gui::simple_message("OneDesk", &error.to_string());
             return ExitCode::FAILURE;

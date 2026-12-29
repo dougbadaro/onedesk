@@ -6,7 +6,7 @@ Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet.
 
 [Baixe o instalador OneDesk-Setup.exe](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Setup.exe) em cada PC. Depois da instalação, abra o OneDesk pelo menu Iniciar.
 
-O aplicativo instalado procura e baixa novas versões em segundo plano ao abrir. Quando o download termina, a atualização é aplicada na próxima abertura. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
+O aplicativo instalado consulta novas versões ao abrir. No painel **Atualizações**, escolha **Baixar atualização** e acompanhe o progresso. Depois, use **Instalar e reiniciar** quando for conveniente. A instalação fica disponível após encerrar a sessão de compartilhamento ou visualização. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
 
 ## Testar no celular ou tablet
 

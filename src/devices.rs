@@ -22,6 +22,8 @@ pub struct HostProfile {
 pub struct Device {
     pub name: String,
     pub invitation: String,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 pub struct Vault(PathBuf);
@@ -103,18 +105,15 @@ pub fn remember(devices: &mut Vec<Device>, name: &str, invitation: &str) -> Resu
             .take(60)
             .collect()
     };
-    let device = Device {
+    if existing.is_none() && devices.len() >= 100 {
+        return Err("A lista atingiu o limite de 100 computadores.".into());
+    }
+    let favorite = existing.is_some_and(|index| devices.remove(index).favorite);
+    devices.push(Device {
         name,
         invitation: invitation.to_owned(),
-    };
-    if let Some(index) = existing {
-        devices[index] = device;
-    } else {
-        if devices.len() >= 100 {
-            return Err("A lista atingiu o limite de 100 computadores.".into());
-        }
-        devices.push(device);
-    }
+        favorite,
+    });
     Ok(())
 }
 
@@ -204,6 +203,10 @@ mod tests {
         let invite = format!("onedesk1|{id}|{}|{}", relays[0], "ab".repeat(CODE_LEN));
         let mut devices = Vec::new();
         remember(&mut devices, "Escritório", &invite).unwrap();
+        let legacy = serde_json::json!({"name": "Escritório", "invitation": invite});
+        devices[0] = serde_json::from_value(legacy).unwrap();
+        assert!(!devices[0].favorite);
+        devices[0].favorite = true;
         remember(&mut devices, "", &invite).unwrap();
         assert_eq!(devices.len(), 1);
         save(&path, &devices).unwrap();
@@ -217,6 +220,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(loaded[0].name, "Escritório");
         assert_eq!(loaded[0].invitation, invite);
+        assert!(loaded[0].favorite);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -13,8 +13,10 @@ use crate::devices::{Device, Vault, remember};
 
 mod layout;
 mod style;
+mod update_panel;
 use layout::{INITIAL_SIZE, Layout, Slot};
 use style::{ButtonTone, LabelTone, Theme};
+use update_panel::UpdatePanel;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const HOME_STATUS: &str = "Pronto para conectar ou compartilhar.";
@@ -52,8 +54,17 @@ pub fn run() -> Result<()> {
 
 struct Dashboard {
     window: nwg::Window,
-    list: nwg::ListBox<String>,
-    list_help: nwg::Label,
+    list: nwg::ListView,
+    _device_icons: [nwg::ImageList; 2],
+    visible_devices: RefCell<Vec<usize>>,
+    favorites_only: Cell<bool>,
+    grid_mode: Cell<bool>,
+    recent: nwg::Button,
+    favorites: nwg::Button,
+    grid: nwg::Button,
+    rows: nwg::Button,
+    favorite: nwg::Button,
+    updates: UpdatePanel,
     empty_list: nwg::Label,
     share_state: nwg::Label,
     join: nwg::Button,
@@ -86,26 +97,29 @@ impl Dashboard {
             .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 32, 700)?;
+        let heading = font("Segoe UI", 40, 700)?;
         let section = font("Segoe UI", 23, 600)?;
         let body = font("Segoe UI", 16, 400)?;
         let strong = font("Segoe UI", 16, 600)?;
-        let mut theme = Theme::new();
+        let mut theme = Theme::new(icon(include_bytes!("../mobile/assets/encontro.png"), 40)?);
         use ButtonTone::{Primary, Quiet, Secondary};
         use LabelTone::{
-            Accent, ConnectionText, Empty, FooterText, LocalText, Logo, Muted, Text, ToolbarText,
+            Accent, ConnectionText, Empty, FooterText, LocalMuted, LocalText, ToolbarText,
         };
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
         let mut labels = vec![
-            label("OD", MarkText, &strong, Logo)?,
             label("OneDesk", Brand, &section, ToolbarText)?,
-            label("Este computador", LocalTitle, &section, LocalText)?,
-            label("Computadores salvos", DevicesTitle, &section, Text)?,
+            label("Este dispositivo", LocalTitle, &strong, LocalText)?,
+            label(
+                "Compartilhe o convite completo com quem vai visualizar.",
+                LocalHint,
+                &body,
+                LocalMuted,
+            )?,
         ];
         let share_state = label("", ShareStateText, &heading, Accent)?;
-        let list_help = label("", DevicesHint, &body, Muted)?;
-        let empty_list = label("Nenhum computador salvo", Slot::Empty, &strong, Empty)?;
+        let empty_list = label("", Slot::Empty, &body, Empty)?;
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
 
         // Win32 uses the preceding static label as the accessible name of each edit.
@@ -127,7 +141,7 @@ impl Dashboard {
         labels.push(self::label(
             &window,
             &mut theme,
-            "Nome (opcional)",
+            "Nome para salvar",
             NameLabel,
             &strong,
             ToolbarText,
@@ -142,15 +156,41 @@ impl Dashboard {
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
+        let recent = button("Recentes", Recent, Secondary)?;
+        let favorites = button("Favoritos", Favorites, Secondary)?;
+        let grid = button("Grade", Grid, Secondary)?;
+        let rows = button("Lista", Rows, Secondary)?;
+        let favorite = button("Favoritar", Favorite, Quiet)?;
 
-        let mut list = nwg::ListBox::<String>::default();
-        nwg::ListBox::builder()
+        let mut list = nwg::ListView::default();
+        nwg::ListView::builder()
             .parent(&window)
-            .font(Some(&body))
+            .list_style(nwg::ListViewStyle::Icon)
+            .flags(
+                nwg::ListViewFlags::VISIBLE
+                    | nwg::ListViewFlags::TAB_STOP
+                    | nwg::ListViewFlags::SINGLE_SELECTION
+                    | nwg::ListViewFlags::NO_HEADER
+                    | nwg::ListViewFlags::ALWAYS_SHOW_SELECTION,
+            )
+            .ex_flags(nwg::ListViewExFlags::FULL_ROW_SELECT)
             .build(&mut list)?;
+        style::share_image_lists(&list);
+        let device_icons = [device_icons(40)?, device_icons(20)?];
+        list.set_image_list(Some(&device_icons[0]), nwg::ListViewImageListType::Normal);
+        list.set_image_list(Some(&device_icons[1]), nwg::ListViewImageListType::Small);
+        list.insert_column("Computador");
         theme.place(&list.handle, Devices);
         let mut notice = nwg::Notice::default();
         nwg::Notice::builder().parent(&window).build(&mut notice)?;
+        let updates = UpdatePanel::new(
+            &window,
+            &mut theme,
+            &section,
+            &body,
+            &strong,
+            notice.sender(),
+        )?;
         let devices = vault.devices()?;
         let dashboard = Self {
             join,
@@ -165,7 +205,16 @@ impl Dashboard {
             stop,
             window,
             list,
-            list_help,
+            _device_icons: device_icons,
+            visible_devices: RefCell::new(Vec::new()),
+            favorites_only: Cell::new(false),
+            grid_mode: Cell::new(true),
+            recent,
+            favorites,
+            grid,
+            rows,
+            favorite,
+            updates,
             empty_list,
             share_state,
             status,
@@ -188,17 +237,17 @@ impl Dashboard {
             nwg::stop_thread_dispatch();
         } else if event == E::OnNotice && handle == self.notice.handle {
             self.poll();
-        } else if event == E::OnListBoxSelect && handle == self.list.handle {
+            self.updates.poll(self.job.borrow().is_some());
+        } else if event == E::OnListViewItemChanged && handle == self.list.handle {
             self.refresh_buttons();
-        } else if (event == E::OnListBoxDoubleClick && handle == self.list.handle)
+        } else if (event == E::OnListViewDoubleClick && handle == self.list.handle)
             || (event == E::OnButtonClick && handle == self.join.handle)
         {
             let selected = self
-                .list
-                .selection()
+                .selected_device()
                 .and_then(|i| self.devices.borrow().get(i).cloned());
             if let Some(device) = selected {
-                self.start_view(device.invitation, None);
+                self.start_view(device.invitation, Some(device.name));
             }
         } else if event == E::OnButtonClick {
             self.button_event(handle);
@@ -206,7 +255,29 @@ impl Dashboard {
     }
 
     fn button_event(&self, handle: nwg::ControlHandle) {
-        if handle == self.paste.handle {
+        if self.updates.toggle_clicked(handle) {
+            self.refresh_library_visibility();
+        } else if self
+            .updates
+            .action_clicked(handle, self.job.borrow().is_some())
+        {
+            nwg::stop_thread_dispatch();
+        } else if handle == self.recent.handle || handle == self.favorites.handle {
+            self.favorites_only.set(handle == self.favorites.handle);
+            self.refresh_list();
+        } else if handle == self.grid.handle || handle == self.rows.handle {
+            let grid = handle == self.grid.handle;
+            self.grid_mode.set(grid);
+            self.list.set_list_style(if grid {
+                nwg::ListViewStyle::Icon
+            } else {
+                nwg::ListViewStyle::Detailed
+            });
+            self.list.set_column_width(0, -2);
+            self.refresh_library_visibility();
+        } else if handle == self.favorite.handle {
+            self.toggle_favorite();
+        } else if handle == self.paste.handle {
             let invitation = nwg::Clipboard::data_text(&self.window).and_then(extract_invite);
             match invitation {
                 Some(invitation) => {
@@ -262,6 +333,7 @@ impl Dashboard {
         let remember = name.map(|name| Device {
             name,
             invitation: invitation.clone(),
+            favorite: false,
         });
         self.start(
             SessionKind::View,
@@ -366,7 +438,7 @@ impl Dashboard {
     }
 
     fn forget_device(&self) {
-        let Some(index) = self.list.selection() else {
+        let Some(index) = self.selected_device() else {
             return;
         };
         if !self.confirm(
@@ -404,19 +476,101 @@ impl Dashboard {
         ) == nwg::MessageChoice::Yes
     }
 
+    fn selected_device(&self) -> Option<usize> {
+        self.list
+            .selected_item()
+            .and_then(|row| self.visible_devices.borrow().get(row).copied())
+    }
+
+    fn toggle_favorite(&self) {
+        let Some(index) = self.selected_device() else {
+            return;
+        };
+        let mut next = self.devices.borrow().clone();
+        next[index].favorite = !next[index].favorite;
+        match self.vault.save_devices(&next) {
+            Ok(()) => {
+                *self.devices.borrow_mut() = next;
+                self.refresh_list();
+            }
+            Err(error) => self
+                .status
+                .set_text(&format!("Não foi possível salvar o favorito: {error}")),
+        }
+    }
+
     fn refresh_list(&self) {
         let devices = self.devices.borrow();
-        self.list
-            .set_collection(devices.iter().map(|device| device.name.clone()).collect());
-        self.list.set_visible(!devices.is_empty());
-        self.empty_list.set_visible(devices.is_empty());
-        self.list_help.set_text(if devices.is_empty() {
-            "Conecte por convite para salvar o primeiro computador."
-        } else {
-            "Selecione um computador e pressione Enter para reconectar."
-        });
+        let visible: Vec<_> = (0..devices.len())
+            .rev()
+            .filter(|&index| !self.favorites_only.get() || devices[index].favorite)
+            .collect();
+        self.visible_devices.borrow_mut().clear();
+        self.list.clear();
+        self.visible_devices
+            .borrow_mut()
+            .extend_from_slice(&visible);
+        for index in visible {
+            let device = &devices[index];
+            let text = if device.favorite {
+                format!("★ {}", device.name)
+            } else {
+                device.name.clone()
+            };
+            self.list.insert_item(nwg::InsertListViewItem {
+                index: None,
+                column_index: 0,
+                text: Some(text),
+                image: Some(0),
+            });
+        }
+        self.list.set_column_width(0, -2);
         drop(devices);
+        self.refresh_library_visibility();
         self.refresh_buttons();
+    }
+
+    fn refresh_library_visibility(&self) {
+        let visible = !self.updates.open();
+        let empty = self.visible_devices.borrow().is_empty();
+        for button in [
+            &self.recent,
+            &self.favorites,
+            &self.grid,
+            &self.rows,
+            &self.join,
+            &self.favorite,
+            &self.forget,
+        ] {
+            button.set_visible(visible);
+        }
+        self.recent.set_text(if self.favorites_only.get() {
+            "Recentes"
+        } else {
+            "● Recentes"
+        });
+        self.favorites.set_text(if self.favorites_only.get() {
+            "● Favoritos"
+        } else {
+            "Favoritos"
+        });
+        self.grid.set_text(if self.grid_mode.get() {
+            "● Grade"
+        } else {
+            "Grade"
+        });
+        self.rows.set_text(if self.grid_mode.get() {
+            "Lista"
+        } else {
+            "● Lista"
+        });
+        self.list.set_visible(visible && !empty);
+        self.empty_list.set_visible(visible && empty);
+        self.empty_list.set_text(if self.favorites_only.get() {
+            "Nenhum computador nos favoritos."
+        } else {
+            "Conecte por convite para salvar o primeiro computador."
+        });
     }
 
     fn refresh_buttons(&self) {
@@ -426,14 +580,28 @@ impl Dashboard {
             .as_ref()
             .is_some_and(|job| job.kind == SessionKind::Share);
         let invite_ready = self.outgoing.borrow().is_some();
-        let selected = self.list.selection().is_some();
-        self.join.set_enabled(!busy && selected);
-        self.forget.set_enabled(!busy && selected);
+        let selected = self.selected_device();
+        self.join.set_enabled(!busy && selected.is_some());
+        self.forget.set_enabled(!busy && selected.is_some());
         self.connect.set_enabled(!busy);
         self.share.set_enabled(!busy);
         self.reset.set_enabled(!busy);
         self.stop.set_enabled(busy);
         self.copy.set_enabled(invite_ready);
+        self.favorite.set_enabled(!busy && selected.is_some());
+        self.favorite.set_text(
+            if selected.is_some_and(|index| {
+                self.devices
+                    .borrow()
+                    .get(index)
+                    .is_some_and(|device| device.favorite)
+            }) {
+                "Remover favorito"
+            } else {
+                "Favoritar"
+            },
+        );
+        self.updates.refresh(busy);
         self.share_state.set_text(if invite_ready {
             "Convite pronto"
         } else if sharing {
@@ -472,7 +640,7 @@ fn label(
         .size((width, height))
         .background_color(theme.label_padding(tone))
         .font(Some(font));
-    if matches!(tone, LabelTone::Logo | LabelTone::Empty) {
+    if matches!(tone, LabelTone::Empty) {
         builder = builder
             .h_align(nwg::HTextAlign::Center)
             .v_align(nwg::VTextAlign::Center);
@@ -526,6 +694,29 @@ fn input(
         .build(&mut control)?;
     theme.place(&control.handle, slot);
     Ok(control)
+}
+
+fn icon(bytes: &[u8], size: u32) -> Result<nwg::Icon> {
+    let mut icon = nwg::Icon::default();
+    nwg::Icon::builder()
+        .source_bin(Some(bytes))
+        .strict(true)
+        .size(Some((size, size)))
+        .build(&mut icon)?;
+    Ok(icon)
+}
+
+fn device_icons(size: i32) -> Result<nwg::ImageList> {
+    let mut images = nwg::ImageList::default();
+    nwg::ImageList::builder()
+        .size((size, size))
+        .initial(1)
+        .build(&mut images)?;
+    images.add_icon(&icon(
+        include_bytes!("dashboard/computador.png"),
+        size as u32,
+    )?);
+    Ok(images)
 }
 
 fn initial_rect(slot: Slot) -> (i32, i32, i32, i32) {

@@ -1,31 +1,33 @@
 use std::{mem::size_of, ptr::null_mut};
 
 use native_windows_gui as nwg;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DC_BRUSH, DC_PEN, DT_CENTER, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect, FrameRect,
-    GetStockObject, GetSysColor, GetSysColorBrush, HBRUSH, HDC, InvalidateRect, RestoreDC,
-    RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor,
-    SetTextColor, TRANSPARENT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreatePen, CreateSolidBrush, DC_BRUSH, DC_PEN, DT_CENTER,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect,
+    FrameRect, GetStockObject, GetSysColor, GetSysColorBrush, HBRUSH, HDC, InvalidateRect,
+    PS_SOLID, PolyBezier, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode,
+    SetDCBrushColor, SetDCPenColor, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    DRAWITEMSTRUCT, LVM_SETCOLUMNWIDTH, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVS_SHAREIMAGELISTS,
+    ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, BeginDeferWindowPos, DLGC_WANTALLKEYS, DeferWindowPos,
-    EndDeferWindowPos, GetClientRect, GetWindowTextW, MINMAXINFO, SIZE_MINIMIZED,
-    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SystemParametersInfoW,
-    WM_CHAR, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_GETDLGCODE, WM_GETFONT, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WS_OVERLAPPEDWINDOW,
+    BM_CLICK, BM_SETSTYLE, BS_OWNERDRAW, BeginDeferWindowPos, DI_NORMAL, DLGC_WANTALLKEYS,
+    DeferWindowPos, DrawIconEx, EndDeferWindowPos, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
+    GetWindowTextW, MINMAXINFO, SIZE_MINIMIZED, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetWindowLongPtrW, SystemParametersInfoW, WM_CHAR, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WS_OVERLAPPEDWINDOW,
 };
 
 use super::layout::{Layout, MIN_SIZE, Slot};
@@ -34,25 +36,23 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BACKGROUND: COLORREF = rgb(15, 21, 31);
-const TOOLBAR: COLORREF = rgb(22, 30, 43);
-const CONNECTION: COLORREF = rgb(28, 38, 55);
-const PANEL: COLORREF = rgb(26, 36, 52);
-const FIELD: COLORREF = rgb(18, 25, 39);
-const TEXT: COLORREF = rgb(238, 243, 252);
-const MUTED: COLORREF = rgb(170, 186, 209);
-const BORDER: COLORREF = rgb(62, 79, 105);
-const BLUE: COLORREF = rgb(65, 99, 218);
-const ACCENT: COLORREF = rgb(177, 203, 255);
-const TINT: COLORREF = rgb(35, 52, 83);
-const WHITE: COLORREF = rgb(255, 255, 255);
+const BACKGROUND: COLORREF = rgb(16, 13, 21);
+const TOOLBAR: COLORREF = rgb(26, 20, 34);
+const PANEL: COLORREF = rgb(26, 20, 34);
+const FIELD: COLORREF = rgb(33, 26, 48);
+const TEXT: COLORREF = rgb(245, 241, 248);
+const MUTED: COLORREF = rgb(188, 177, 203);
+const BORDER: COLORREF = rgb(57, 46, 76);
+const PRIMARY: COLORREF = rgb(62, 50, 130);
+const ACCENT: COLORREF = rgb(200, 193, 255);
+const TINT: COLORREF = rgb(52, 39, 76);
 
 #[derive(Clone, Copy)]
 pub(super) enum LabelTone {
     ToolbarText,
     ConnectionText,
     LocalText,
-    Logo,
+    LocalMuted,
     Text,
     Muted,
     FooterText,
@@ -76,22 +76,22 @@ pub(super) struct Theme {
     connection: Brush,
     panel: Brush,
     field: Brush,
-    logo: Brush,
+    mark: nwg::Icon,
     divider: Brush,
 }
 
 impl Theme {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(mark: nwg::Icon) -> Self {
         Self {
             controls: Vec::new(),
             labels: Vec::new(),
             buttons: Vec::new(),
             canvas: Brush::new(BACKGROUND),
             toolbar: Brush::new(TOOLBAR),
-            connection: Brush::new(CONNECTION),
+            connection: Brush::new(BACKGROUND),
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
-            logo: Brush::new(BLUE),
+            mark,
             divider: Brush::new(BORDER),
         }
     }
@@ -114,6 +114,7 @@ impl Theme {
 
     pub(super) fn bind(self, window: &nwg::Window) -> Result<nwg::RawEventHandler, nwg::NwgError> {
         let hwnd = window.handle.hwnd().unwrap().cast();
+        window.set_icon(Some(&self.mark));
         set_caption_colors(hwnd);
         self.resize(hwnd);
         nwg::bind_raw_event_handler(&window.handle, 0x10000, move |hwnd, message, w, l| {
@@ -150,9 +151,19 @@ impl Theme {
                         .iter()
                         .find(|(id, _)| *id == item.hwndItem)
                         .map(|(_, slot)| match slot {
-                            Slot::Paste | Slot::Connect => CONNECTION,
-                            Slot::Stop => TOOLBAR,
-                            Slot::Reconnect | Slot::Remove => BACKGROUND,
+                            Slot::Updates | Slot::Stop => TOOLBAR,
+
+                            Slot::Paste
+                            | Slot::Connect
+                            | Slot::Recent
+                            | Slot::Favorites
+                            | Slot::Grid
+                            | Slot::Rows
+                            | Slot::Reconnect
+                            | Slot::Favorite
+                            | Slot::Remove
+                            | Slot::UpdateAction
+                            | Slot::UpdateLater => BACKGROUND,
                             _ => PANEL,
                         })
                         .unwrap_or(PANEL);
@@ -193,6 +204,24 @@ impl Theme {
         if !positions.is_null() {
             unsafe {
                 EndDeferWindowPos(positions);
+                for &(child, slot) in &self.controls {
+                    if matches!(slot, Slot::Devices) {
+                        let colors = if high_contrast() {
+                            (GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW))
+                        } else {
+                            (TEXT, FIELD)
+                        };
+                        SendMessageW(child, LVM_SETTEXTCOLOR, 0, colors.0 as isize);
+                        SendMessageW(child, LVM_SETTEXTBKCOLOR, 0, colors.1 as isize);
+                        SendMessageW(
+                            child,
+                            windows_sys::Win32::UI::Controls::LVM_SETBKCOLOR,
+                            0,
+                            colors.1 as isize,
+                        );
+                        SendMessageW(child, LVM_SETCOLUMNWIDTH, 0, -2);
+                    }
+                }
                 InvalidateRect(hwnd, std::ptr::null(), 1);
             }
         }
@@ -212,14 +241,32 @@ impl Theme {
                 &metrics.rect(Slot::ConnectionBar),
                 self.connection.handle,
             );
-            FillRect(dc, &metrics.rect(Slot::LocalPanel), self.panel.handle);
+
             FillRect(dc, &metrics.rect(Slot::DevicesPanel), self.canvas.handle);
             FillRect(dc, &metrics.rect(Slot::DevicesDivider), self.divider.handle);
             FillRect(dc, &metrics.rect(Slot::Footer), self.toolbar.handle);
         }
-        let corner = metrics.pixels(14);
-        for (slot, color) in [(Slot::Mark, BLUE), (Slot::Devices, FIELD)] {
-            rounded_surface(dc, &metrics.rect(slot), corner, color, color);
+        rounded_surface(
+            dc,
+            &metrics.rect(Slot::LocalPanel),
+            metrics.pixels(22),
+            PANEL,
+            BORDER,
+        );
+        draw_watermark(dc, &metrics);
+        let mark = metrics.rect(Slot::Mark);
+        unsafe {
+            DrawIconEx(
+                dc,
+                mark.left,
+                mark.top,
+                self.mark.handle.cast(),
+                mark.right - mark.left,
+                mark.bottom - mark.top,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
         }
         let dot = metrics.pixels(8);
         rounded_surface(dc, &metrics.rect(Slot::StatusDot), dot, ACCENT, ACCENT);
@@ -249,13 +296,21 @@ impl Theme {
             LabelTone::ToolbarText => (TEXT, &self.toolbar),
             LabelTone::ConnectionText => (TEXT, &self.connection),
             LabelTone::LocalText => (TEXT, &self.panel),
-            LabelTone::Logo => (WHITE, &self.logo),
+            LabelTone::LocalMuted => (MUTED, &self.panel),
             LabelTone::Text => (TEXT, &self.canvas),
             LabelTone::Muted => (MUTED, &self.canvas),
             LabelTone::FooterText => (MUTED, &self.toolbar),
             LabelTone::Accent => (ACCENT, &self.panel),
             LabelTone::Empty => (MUTED, &self.field),
         }
+    }
+}
+
+pub(super) fn share_image_lists(list: &nwg::ListView) {
+    let hwnd = list.handle.hwnd().unwrap().cast();
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | LVS_SHAREIMAGELISTS as isize);
     }
 }
 
@@ -397,12 +452,12 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
             }
         }
     } else if disabled {
-        (surface, BORDER, rgb(141, 158, 183))
+        (surface, BORDER, rgb(149, 137, 167))
     } else {
         match tone {
             ButtonTone::Primary => {
-                let fill = if pressed { rgb(54, 83, 194) } else { BLUE };
-                (fill, fill, WHITE)
+                let fill = if pressed { rgb(78, 61, 152) } else { PRIMARY };
+                (fill, rgb(102, 88, 164), TEXT)
             }
             ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
             ButtonTone::Quiet => (if pressed { TINT } else { surface }, surface, ACCENT),
@@ -452,6 +507,35 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF) {
             DrawFocusRect(dc, &rect);
         }
         RestoreDC(dc, saved);
+    }
+}
+
+fn draw_watermark(dc: HDC, metrics: &Metrics) {
+    let hero = metrics.rect(Slot::LocalPanel);
+    let origin = (
+        hero.right - metrics.pixels(410),
+        hero.top + metrics.pixels(4),
+    );
+    let size = metrics.pixels(128);
+    let point = |x: i32, y: i32| POINT {
+        x: origin.0 + x * size / 48,
+        y: origin.1 + y * size / 48,
+    };
+    let paths = [
+        [point(21, 11), point(5, 9), point(5, 33), point(21, 31)],
+        [point(27, 17), point(43, 15), point(43, 39), point(27, 37)],
+        [point(24, 11), point(24, 19), point(24, 29), point(24, 37)],
+    ];
+    unsafe {
+        let pen = CreatePen(PS_SOLID, metrics.pixels(3), rgb(40, 31, 58));
+        if !pen.is_null() {
+            let old = SelectObject(dc, pen);
+            for path in paths {
+                PolyBezier(dc, path.as_ptr(), path.len() as u32);
+            }
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
     }
 }
 
