@@ -41,7 +41,7 @@ pub fn run() -> Result<()> {
         style::bind_enter(&dashboard.name.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.list.handle, &dashboard.join)?,
     ];
-    dashboard.window.set_visible(true);
+    dashboard.window.maximize();
     dashboard.window.set_focus();
     dashboard.start_sharing();
     nwg::dispatch_thread_events();
