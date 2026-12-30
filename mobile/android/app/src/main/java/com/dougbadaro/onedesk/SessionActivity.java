@@ -10,10 +10,13 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.net.Uri;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -36,6 +39,11 @@ public final class SessionActivity extends Activity {
     private static native void nativeProfile(long handle, int profile);
     private static native void nativeInterrupt(long handle);
     private static native void nativeClose(long handle);
+    private static native int nativeControlStatus(long handle);
+    private static native void nativePoint(long handle, int x, int y, int button, boolean down, int wheel);
+    private static native void nativeKey(long handle, int scan, boolean extended, boolean down);
+    private static native void nativeText(long handle, String value);
+    private static native void nativeRelease(long handle);
 
     private TextView sessionStatus;
     private TextView latency;
@@ -50,6 +58,10 @@ public final class SessionActivity extends Activity {
     private ScreenView screen;
     private Viewer viewer;
     private SavedPc savedPc;
+    private RemoteKeyboard keyboard;
+    private int controlStatus;
+    private boolean viewOnly;
+    private boolean touchEnabled;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -67,69 +79,133 @@ public final class SessionActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff100d15);
+        root.setBackgroundColor(0xff131313);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                     | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(bars.left + dp(16), bars.top + dp(8),
-                    bars.right + dp(16), bars.bottom + dp(12));
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
 
         LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setGravity(Gravity.CENTER);
+        toolbar.setBackgroundColor(0xffb63830);
+        toolbar.setPadding(dp(10), dp(4), dp(10), dp(4));
         sessionStatus = new TextView(this);
         sessionStatus.setText("Conectando ao PC…");
         sessionStatus.setTextColor(0xfff5f1f8);
-        sessionStatus.setTextSize(16);
+        sessionStatus.setTextSize(13);
+        sessionStatus.setGravity(Gravity.CENTER);
         sessionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout sessionInfo = new LinearLayout(this);
         sessionInfo.setOrientation(LinearLayout.VERTICAL);
         sessionInfo.addView(sessionStatus);
         latency = new TextView(this);
-        latency.setTextColor(0xffbcb1cb);
+        latency.setTextColor(0xfffdf3f1);
         latency.setTextSize(12);
         latency.setText("Dados da sessão");
+        latency.setGravity(Gravity.CENTER);
         latency.setTooltipText("Toque para ver os tempos e os testes da sessão.");
         latency.setOnClickListener(ignored -> showLatencyDetails());
         sessionInfo.addView(latency);
         toolbar.addView(sessionInfo, new LinearLayout.LayoutParams(0, -2, 1f));
         Button end = new Button(this);
-        end.setText("Encerrar");
+        end.setText("⌘");
+        end.setContentDescription("Menu da sessão");
         end.setAllCaps(false);
-        end.setTextColor(0xffd5caff);
-        end.setTextSize(15);
-        end.setPadding(dp(18), 0, dp(18), 0);
-        end.setMinimumHeight(dp(48));
+        end.setTextColor(0xfff8f8f8);
+        end.setTextSize(22);
+        end.setPadding(0, 0, 0, 0);
+        end.setMinWidth(0);
+        end.setMinimumWidth(0);
         end.setStateListAnimator(null);
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xff241b32);
-        pill.setCornerRadius(dp(26));
+        pill.setColor(0xee161616);
+        pill.setCornerRadius(dp(11));
         end.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(0x33d5caff), pill, null));
-        end.setOnClickListener(ignored -> {
-            if (report == null) {
-                complete(null);
-            } else {
-                new AlertDialog.Builder(this).setTitle("Encerrar sessão")
-                        .setMessage("O teste desta sessão fica disponível enquanto esta tela estiver aberta.")
-                        .setNeutralButton("Relatório", (dialog, which) -> diagnosticOptions())
-                        .setPositiveButton("Encerrar", (dialog, which) -> complete(null))
-                        .setNegativeButton("Voltar", null).show();
-            }
-        });
-        toolbar.addView(end);
+                ColorStateList.valueOf(0x33ffffff), pill, null));
+        end.setOnClickListener(this::showSessionMenu);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
 
         screen = new ScreenView(this);
-        LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(-1, 0, 1f);
-        viewport.topMargin = dp(10);
-        root.addView(screen, viewport);
+        FrameLayout viewport = new FrameLayout(this);
+        viewport.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams menuPosition = new FrameLayout.LayoutParams(dp(48), dp(48),
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        viewport.addView(end, menuPosition);
+        keyboard = new RemoteKeyboard(this, new RemoteKeyboard.Input() {
+            @Override public void text(String value) { nativeText(handle(), value); }
+            @Override public void key(int scan, boolean extended, boolean down) {
+                nativeKey(handle(), scan, extended, down);
+            }
+        });
+        viewport.addView(keyboard, new FrameLayout.LayoutParams(1, 1, Gravity.BOTTOM));
+        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         viewer = new Viewer(invite, saved);
         new Thread(viewer, "onedesk-viewer").start();
         latency.postDelayed(refreshLatency, 500);
+    }
+
+    private long handle() {
+        Viewer active = viewer;
+        return active == null ? 0 : active.nativeHandle;
+    }
+
+    private void refreshControl() {
+        long active = handle();
+        controlStatus = active == 0 ? 0 : nativeControlStatus(active);
+        boolean enabled = controlStatus > 0 && !viewOnly;
+        if (enabled != touchEnabled) {
+            if (!enabled) nativeRelease(active);
+            touchEnabled = enabled;
+            screen.setPointer(enabled ? (x, y, button, down, wheel) ->
+                    nativePoint(handle(), x, y, button, down, wheel) : null);
+        }
+    }
+
+    private void showSessionMenu(View anchor) {
+        refreshControl();
+        PopupMenu popup = new PopupMenu(this, anchor, Gravity.END);
+        popup.getMenu().add(0, 1, 0, "Teclado remoto").setEnabled(touchEnabled && controlStatus == 1);
+        popup.getMenu().add(0, 2, 0, viewOnly ? "Ativar controle" : "Só visualizar").setEnabled(controlStatus > 0);
+        popup.getMenu().add(0, 3, 0, "Qualidade e tamanho da imagem");
+        popup.getMenu().add(0, 4, 0, "Dados da sessão");
+        popup.getMenu().add(0, 5, 0, "Modo teste");
+        popup.getMenu().add(0, 6, 0, "Encerrar sessão");
+        popup.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1: keyboard.open(); return true;
+                case 2:
+                    viewOnly = !viewOnly;
+                    refreshControl();
+                    return true;
+                case 3: chooseProfile(); return true;
+                case 4: showLatencyDetails(); return true;
+                case 5: diagnosticOptions(); return true;
+                case 6:
+                    if (report == null) complete(null);
+                    else new AlertDialog.Builder(this).setTitle("Encerrar sessão")
+                            .setMessage("Salve o relatório do teste antes de sair.")
+                            .setNeutralButton("Relatório", (dialog, which) -> diagnosticOptions())
+                            .setPositiveButton("Encerrar", (dialog, which) -> complete(null))
+                            .setNegativeButton("Voltar", null).show();
+                    return true;
+                default: return false;
+            }
+        });
+        popup.show();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (touchEnabled && keyboard != null && keyboard.forward(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override protected void onPause() {
+        nativeRelease(handle());
+        super.onPause();
     }
 
     private int dp(int value) {
@@ -162,6 +238,7 @@ public final class SessionActivity extends Activity {
         @Override public void run() {
             Viewer active = viewer;
             if (active == null) return;
+            refreshControl();
             long now = SystemClock.elapsedRealtime();
             if (active.nativeHandle != 0 && now - lastProfileSent >= 3000) {
                 nativeProfile(active.nativeHandle, videoProfile + 1);
@@ -174,14 +251,21 @@ public final class SessionActivity extends Activity {
             }
             if (measured) {
                 int format = latencyReading[1] >= 0 ? R.string.session_mean_latency : R.string.session_latency;
-                String value = getString(format, latencyReading[0]);
+                String value = getString(format, latencyReading[0]) + " · " + controlLabel();
                 if (!value.contentEquals(latency.getText())) latency.setText(value);
             } else {
-                latency.setText("Dados da sessão");
+                latency.setText(controlLabel());
             }
             latency.postDelayed(this, 750);
         }
     };
+
+    private String controlLabel() {
+        if (viewOnly) return "Só visualização";
+        if (controlStatus == 2) return "Mouse ativo · atualize o PC para digitar";
+        return controlStatus > 0 ? "Controle ativo" :
+                controlStatus < 0 ? "Controle indisponível" : "Preparando controle…";
+    }
 
     private void showLatencyDetails() {
         Viewer active = viewer;

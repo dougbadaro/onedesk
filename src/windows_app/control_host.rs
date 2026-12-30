@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::control_wire::{
-    Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE, reply,
+    Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE, TEXT_GREETING, reply,
 };
 use super::probe::HostProbe;
 
@@ -50,7 +50,9 @@ fn run(
 ) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
-    if ![GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting) || !single_monitor() {
+    if ![TEXT_GREETING, GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting)
+        || !single_monitor()
+    {
         return Err(io::Error::other(
             "Controle exige um monitor único e compatível.",
         ));
@@ -67,6 +69,7 @@ fn run(
         permission,
         grant,
         (&greeting == GREETING).then_some(probes),
+        &greeting == TEXT_GREETING,
     );
     println!("Controle remoto encerrado.");
     result
@@ -77,6 +80,7 @@ fn input_loop(
     permission: &Mutex<Permission>,
     grant: [u8; 8],
     probes: Option<&HostProbe>,
+    text: bool,
 ) -> io::Result<()> {
     loop {
         let mut packet = [0; PACKET];
@@ -89,6 +93,9 @@ fn input_loop(
         };
         let (id, event) = Event::decode(packet, grant)
             .ok_or_else(|| io::Error::other("Evento de controle inválido."))?;
+        if !text && matches!(event, Event::Text(_)) {
+            return Err(io::Error::other("Sessão sem suporte a texto."));
+        }
         let applied = {
             let mut state = permission.lock().unwrap();
             if !state.allows_control() || !single_monitor() {
@@ -130,6 +137,16 @@ struct Held {
 impl Held {
     fn apply(&mut self, event: Event) -> bool {
         match event {
+            Event::Text(character) => {
+                let mut utf16 = [0; 2];
+                let mut input = [INPUT::default(); 4];
+                let units = character.encode_utf16(&mut utf16);
+                for (pair, &unit) in input.as_chunks_mut::<2>().0.iter_mut().zip(units.iter()) {
+                    pair[0] = keyboard(unit, KEYEVENTF_UNICODE);
+                    pair[1] = keyboard(unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+                }
+                send(&input[..units.len() * 2])
+            }
             Event::Key {
                 scan,
                 extended,
@@ -207,11 +224,15 @@ fn key(scan: u8, extended: bool, down: bool) -> INPUT {
     let flags = KEYEVENTF_SCANCODE
         | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 }
         | if down { 0 } else { KEYEVENTF_KEYUP };
+    keyboard(u16::from(scan), flags)
+}
+
+fn keyboard(scan: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wScan: u16::from(scan),
+                wScan: scan,
                 dwFlags: flags,
                 ..Default::default()
             },

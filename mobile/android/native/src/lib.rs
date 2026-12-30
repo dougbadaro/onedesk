@@ -6,10 +6,12 @@ use std::time::Instant;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JIntArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jlong};
+use jni::sys::{jboolean, jint, jlong};
+use onedesk::control_wire::Event;
 use onedesk::internet::{Internet, InternetStream, Latency};
 use onedesk::protocol;
 use onedesk::session::Result;
+mod control;
 
 type Close = Box<dyn FnOnce() + Send>;
 type SendProfile = Box<dyn Fn(u8) + Send + Sync>;
@@ -21,6 +23,7 @@ struct Session {
     latency: Latency,
     send_profile: SendProfile,
     native: Mutex<protocol::NativeDecoder>,
+    control: control::Control,
 }
 
 impl Session {
@@ -47,6 +50,7 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
     let close = Box::new(stream.closer());
     let latency = stream.watch_latency();
     let send_profile = Box::new(stream.profile_sender());
+    let control = control::Control::start(stream.control_channel(true));
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     SESSIONS.lock().unwrap().insert(
         handle,
@@ -57,9 +61,113 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
             latency,
             send_profile,
             native: Mutex::new(protocol::NativeDecoder::default()),
+            control,
         }),
     );
     Ok(handle)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeControlStatus(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    SESSIONS
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .map_or(-1, |session| session.control.status())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativePoint(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    x: jint,
+    y: jint,
+    button: jint,
+    down: jboolean,
+    wheel: jint,
+) {
+    if let (Ok(x), Ok(y), Ok(wheel), 0..=3) = (
+        u16::try_from(x),
+        u16::try_from(y),
+        i16::try_from(wheel),
+        button,
+    ) && (button == 0 && down == 0 || button != 0 && wheel == 0)
+        && let Some(session) = SESSIONS.lock().unwrap().get(&handle)
+    {
+        session.control.send(Event::Point {
+            x,
+            y,
+            button: button as u8,
+            down: down != 0,
+            wheel,
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeKey(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    scan: jint,
+    extended: jboolean,
+    down: jboolean,
+) {
+    if (1..=127).contains(&scan)
+        && let Some(session) = SESSIONS.lock().unwrap().get(&handle)
+    {
+        session.control.send(Event::Key {
+            scan: scan as u8,
+            extended: extended != 0,
+            down: down != 0,
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeText(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    text: JString<'_>,
+) {
+    let Ok(value) = env.get_string(&text) else {
+        return;
+    };
+    let value: String = value.into();
+    if let Some(session) = SESSIONS.lock().unwrap().get(&handle) {
+        for character in value.chars() {
+            match character {
+                '\n' | '\t' => {
+                    let scan = if character == '\n' { 28 } else { 15 };
+                    for down in [true, false] {
+                        session.control.send(Event::Key {
+                            scan,
+                            extended: false,
+                            down,
+                        });
+                    }
+                }
+                _ => session.control.send(Event::Text(character)),
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeRelease(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    if let Some(session) = SESSIONS.lock().unwrap().get(&handle) {
+        session.control.send(Event::Release);
+    }
 }
 
 fn receive(

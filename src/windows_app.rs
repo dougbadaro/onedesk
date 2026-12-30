@@ -17,7 +17,7 @@ use crate::capture::{Captured, CapturedFrame, LatestCapture};
 
 mod control_host;
 mod control_view;
-mod control_wire;
+use onedesk::control_wire;
 mod diagnostics;
 mod probe;
 mod video_feedback;

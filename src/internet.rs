@@ -329,7 +329,6 @@ impl InternetStream {
         )
     }
 
-    #[cfg(windows)]
     pub fn control_channel(
         &self,
         initiate: bool,
@@ -473,14 +472,12 @@ impl InternetStream {
     }
 }
 
-#[cfg(windows)]
 pub struct ControlStream {
     send: SendStream,
     recv: RecvStream,
     runtime: Handle,
 }
 
-#[cfg(windows)]
 impl ControlStream {
     pub fn split(self) -> (StreamWriter, StreamReader) {
         (
@@ -498,20 +495,16 @@ impl ControlStream {
     }
 }
 
-#[cfg(windows)]
 pub struct StreamWriter(SendStream, Handle);
 
-#[cfg(windows)]
 impl StreamWriter {
     pub fn write_packet(&mut self, bytes: &[u8]) -> io::Result<()> {
         control_write(&self.1, &mut self.0, bytes)
     }
 }
 
-#[cfg(windows)]
 pub struct StreamReader(RecvStream, Handle);
 
-#[cfg(windows)]
 impl StreamReader {
     pub fn read_packet(&mut self, bytes: &mut [u8], limit: Duration) -> io::Result<()> {
         control_read(&self.1, &mut self.0, bytes, limit)
@@ -536,7 +529,6 @@ impl Write for StreamWriter {
     }
 }
 
-#[cfg(windows)]
 fn control_read(
     runtime: &Handle,
     recv: &mut RecvStream,
@@ -549,7 +541,6 @@ fn control_read(
     Ok(())
 }
 
-#[cfg(windows)]
 fn control_write(runtime: &Handle, send: &mut SendStream, bytes: &[u8]) -> io::Result<()> {
     runtime
         .block_on(async {
@@ -838,7 +829,6 @@ mod tests {
                 } else {
                     protocol::write_frame(&mut stream, visits, 1, 1, &[10, 20, 30, 255])?;
                 }
-                #[cfg(windows)]
                 if visits == 1 {
                     let mut input = stream.control_channel(false)()?;
                     let mut packet = [0; 4];
@@ -892,7 +882,6 @@ mod tests {
             };
             assert_eq!(frame.sequence, expected);
             assert_eq!(stream.is_direct(), Some(true));
-            #[cfg(windows)]
             let _control = if expected == 1 {
                 let mut input = stream.control_channel(true)().unwrap();
                 input.write_packet(b"ping").unwrap();

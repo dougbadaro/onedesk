@@ -1,11 +1,12 @@
-pub(super) const GREETING: &[u8; 8] = b"ODCTRL03";
-pub(super) const PREVIOUS_GREETING: &[u8; 8] = b"ODCTRL02";
-pub(super) const LEGACY_GREETING: &[u8; 8] = b"ODCTRL01";
-pub(super) const PACKET: usize = 22;
-pub(super) const RESPONSE: usize = 9;
+pub const TEXT_GREETING: &[u8; 8] = b"ODCTRL04";
+pub const GREETING: &[u8; 8] = b"ODCTRL03";
+pub const PREVIOUS_GREETING: &[u8; 8] = b"ODCTRL02";
+pub const LEGACY_GREETING: &[u8; 8] = b"ODCTRL01";
+pub const PACKET: usize = 22;
+pub const RESPONSE: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Event {
+pub enum Event {
     Key {
         scan: u8,
         extended: bool,
@@ -18,12 +19,13 @@ pub(super) enum Event {
         down: bool,
         wheel: i16,
     },
+    Text(char),
     Pulse,
     Release,
 }
 
 impl Event {
-    pub(super) fn is_motion(self) -> bool {
+    pub fn is_motion(self) -> bool {
         matches!(
             self,
             Self::Point {
@@ -34,7 +36,7 @@ impl Event {
         )
     }
 
-    pub(super) fn encode(self, grant: [u8; 8], id: u32) -> [u8; PACKET] {
+    pub fn encode(self, grant: [u8; 8], id: u32) -> [u8; PACKET] {
         let mut packet = [0; PACKET];
         packet[..8].copy_from_slice(&grant);
         packet[8..12].copy_from_slice(&id.to_be_bytes());
@@ -59,13 +61,17 @@ impl Event {
                 tail[6] = down.into();
                 tail[7..9].copy_from_slice(&wheel.to_be_bytes());
             }
+            Self::Text(character) => {
+                tail[0] = 5;
+                tail[1..5].copy_from_slice(&(character as u32).to_be_bytes());
+            }
             Self::Pulse => tail[0] = 3,
             Self::Release => tail[0] = 4,
         }
         packet
     }
 
-    pub(super) fn decode(packet: [u8; PACKET], grant: [u8; 8]) -> Option<(u32, Self)> {
+    pub fn decode(packet: [u8; PACKET], grant: [u8; 8]) -> Option<(u32, Self)> {
         if packet[..8] != grant {
             return None;
         }
@@ -99,6 +105,9 @@ impl Event {
                     wheel: i16::from_be_bytes([w1, w2]),
                 }
             }
+            [5, a, b, c, d, 0, 0, 0, 0, 0] => {
+                Self::Text(char::from_u32(u32::from_be_bytes([a, b, c, d]))?)
+            }
             [3, 0, 0, 0, 0, 0, 0, 0, 0, 0] if id == 0 => Self::Pulse,
             [4, 0, 0, 0, 0, 0, 0, 0, 0, 0] if id == 0 => Self::Release,
             _ => return None,
@@ -107,7 +116,7 @@ impl Event {
     }
 }
 
-pub(super) fn reply(id: u32, micros: u32, applied: bool) -> [u8; RESPONSE] {
+pub fn reply(id: u32, micros: u32, applied: bool) -> [u8; RESPONSE] {
     let mut packet = [0; RESPONSE];
     packet[..4].copy_from_slice(&id.to_be_bytes());
     packet[4..8].copy_from_slice(&micros.to_be_bytes());
@@ -131,6 +140,11 @@ mod tests {
         let packet = point.encode([7; 8], 9);
         assert_eq!(Event::decode(packet, [7; 8]), Some((9, point)));
         assert_eq!(Event::decode(packet, [8; 8]), None);
+        let typed = Event::Text('é');
+        assert_eq!(
+            Event::decode(typed.encode([7; 8], 0), [7; 8]),
+            Some((0, typed))
+        );
         let mut invalid = packet;
         invalid[17] = 4;
         assert_eq!(Event::decode(invalid, [7; 8]), None);
