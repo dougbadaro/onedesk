@@ -128,10 +128,6 @@ impl UpdatePanel {
         self.show(false);
     }
 
-    pub(super) fn show_home(&self) {
-        self.show(true);
-    }
-
     pub(super) fn toggle_clicked(&self, handle: nwg::ControlHandle) -> bool {
         if handle == self.trigger.handle {
             self.show(!self.open());

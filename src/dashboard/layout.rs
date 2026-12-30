@@ -28,7 +28,6 @@ pub(super) enum Slot {
     Copy,
     Control,
     Revoke,
-    Card(usize),
     LibraryTitle,
     DevicesPanel,
     UpdateSurface,
@@ -72,13 +71,11 @@ impl Layout {
         let edge = if w >= 1200 { 37 } else { 20 };
         let right = w - edge;
         let span = right - edge;
-        let card_width = ((span - 40) / 5).min(293);
-        let cards_y = if self.height >= 840 { 403 } else { 298 };
-        let card_height = (self.height - cards_y - 185).clamp(95, 225);
-        let recent_title = cards_y + card_height + if self.height >= 840 { 62 } else { 27 };
-        let list_top = recent_title + 37;
-        let list_end = (self.height - 44).min(list_top + 290);
-        let tools = list_end + 7;
+        let library_title = 306;
+        let updates_top = 300;
+        let list_top = 353;
+        let tools = self.height - 44;
+        let list_end = tools - 8;
         match slot {
             Toolbar => (0, 0, w, 39),
             Mark => (9, 9, 22, 20),
@@ -100,38 +97,32 @@ impl Layout {
             ShareStateText => (w / 2 - 172, 138, 354, 71),
             LocalHint => (w / 2 - 172, 207, 354, 22),
             Copy => (w / 2 + 204, 160, 124, 35),
-            Control => (edge + 252, 249, 64, 34),
-            Revoke => (right - 400, 248, 130, 35),
-            NameLabel => (right - 264, 253, 99, 24),
-            NameShell => (right - 162, 248, 159, 35),
-            Name => (right - 154, 252, 143, 27),
-            Card(index) => (
-                edge + (card_width + 10) * index as i32,
-                cards_y,
-                card_width,
-                card_height,
-            ),
-            LibraryTitle => (edge, recent_title, 210, 27),
-            Recent => (edge, 246, 132, 39),
-            Favorites => (edge + 142, 246, 102, 39),
-            Grid => (right - 92, recent_title, 42, 28),
-            Rows => (right - 44, recent_title, 44, 28),
-            UpdateSurface => (edge, cards_y, span, 169),
+            Control => (edge, 202, 70, 34),
+            Revoke => (w / 2 + 204, 198, 124, 31),
+            NameLabel => (right - 379, 253, 114, 24),
+            NameShell => (right - 262, 248, 159, 35),
+            Name => (right - 254, 252, 143, 27),
+            LibraryTitle => (edge, library_title, 210, 27),
+            Recent => (edge, 246, 162, 39),
+            Favorites => (edge + 178, 246, 100, 39),
+            Grid => (right - 92, 246, 42, 39),
+            Rows => (right - 44, 246, 44, 39),
+            UpdateSurface => (edge, updates_top, span, 169),
             DevicesPanel => (edge, list_top, span, (list_end - list_top).max(1)),
-            Devices => (edge + 12, list_top, span - 24, list_end - list_top),
+            Devices => (edge, list_top, span, list_end - list_top),
             EmptyTitle => (edge, list_top + 3, span - 34, 22),
             Empty => (edge, list_top + 27, span - 34, 22),
             Reconnect => (edge + 12, tools, 126, 34),
             Favorite => (edge + 145, tools, 142, 34),
             Remove => (right - 116, tools, 104, 34),
-            UpdateTitle => (edge + 21, cards_y + 9, span - 42, 29),
-            UpdateVersions => (edge + 21, cards_y + 49, span - 42, 24),
-            UpdateState => (edge + 21, cards_y + 79, span - 42, 25),
-            UpdateHint => (edge + 21, cards_y + 113, span - 296, 46),
-            UpdateProgress => (edge + 21, cards_y + 113, span - 303, 12),
-            UpdateLater => (right - 268, cards_y + 124, 92, 34),
-            UpdateAction => (right - 167, cards_y + 124, 155, 34),
-            UpdateDiagnostic => (right - 167, cards_y + 7, 155, 34),
+            UpdateTitle => (edge + 21, updates_top + 9, span - 42, 29),
+            UpdateVersions => (edge + 21, updates_top + 49, span - 42, 24),
+            UpdateState => (edge + 21, updates_top + 79, span - 42, 25),
+            UpdateHint => (edge + 21, updates_top + 113, span - 296, 46),
+            UpdateProgress => (edge + 21, updates_top + 113, span - 303, 12),
+            UpdateLater => (right - 268, updates_top + 124, 92, 34),
+            UpdateAction => (right - 167, updates_top + 124, 155, 34),
+            UpdateDiagnostic => (right - 167, updates_top + 7, 155, 34),
             Footer => (0, 78, w, 48),
             StatusDot => (11, 49, 17, 17),
             Status => (155, 92, w - 310, 23),
@@ -175,11 +166,6 @@ mod tests {
                 Copy,
                 Control,
                 Revoke,
-                Card(0),
-                Card(1),
-                Card(2),
-                Card(3),
-                Card(4),
                 LibraryTitle,
                 DevicesPanel,
                 UpdateSurface,
@@ -229,12 +215,14 @@ mod tests {
     }
 
     #[test]
-    fn browser_chrome_uses_the_available_width_and_keeps_the_list_bounded() {
+    fn browser_chrome_and_device_library_use_the_available_space() {
         let large = Layout::new(1920, 1040);
         let extra_wide = Layout::new(2560, 1440);
         assert_eq!(large.rect(Slot::ConnectionBar), (0, 39, 1920, 39));
         assert_eq!(extra_wide.rect(Slot::ConnectionBar), (0, 39, 2560, 39));
-        assert_eq!(large.rect(Slot::Devices).3, 269);
-        assert_eq!(extra_wide.rect(Slot::Devices).3, 290);
+        assert_eq!(large.rect(Slot::Devices).1, 353);
+        assert_eq!(extra_wide.rect(Slot::Devices).1, 353);
+        assert_eq!(large.rect(Slot::Devices).3, 635);
+        assert_eq!(extra_wide.rect(Slot::Devices).3, 1035);
     }
 }

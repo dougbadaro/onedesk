@@ -83,14 +83,12 @@ struct Dashboard {
     minimize: nwg::Button,
     maximize: nwg::Button,
     close: nwg::Button,
-    cards: [nwg::Button; 5],
     home_tab: nwg::Button,
     session_tab: nwg::Button,
     session_page: Rc<Cell<bool>>,
     _device_icons: [nwg::ImageList; 2],
     visible_devices: RefCell<Vec<usize>>,
-    favorites_only: Cell<bool>,
-    grid_mode: Cell<bool>,
+    favorites_only: Rc<Cell<bool>>,
     recent: nwg::Button,
     favorites: nwg::Button,
     grid: nwg::Button,
@@ -144,10 +142,12 @@ impl Dashboard {
         let glyph = font("Segoe UI Symbol", 21, 400)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
+        let favorites_only = Rc::new(Cell::new(false));
         let mut theme = Theme::new(
             icon(include_bytes!("../assets/windows/onedesk.ico"), 40)?,
             library_surface.clone(),
             session_page.clone(),
+            favorites_only.clone(),
         );
         use ButtonTone::{Quiet, Secondary};
         use LabelTone::{Accent, FooterText, LocalMuted, LocalText, Text, ToolbarText};
@@ -232,33 +232,6 @@ impl Dashboard {
         let grid = button("Grade", Grid, Quiet)?;
         let rows = button("Lista", Rows, Quiet)?;
         let favorite = button("Favoritar", Favorite, Quiet)?;
-        let cards = [
-            button(
-                "Como se conectar a um dispositivo remoto?",
-                Card(0),
-                ButtonTone::Card(0),
-            )?,
-            button(
-                "Convide alguém para acessar este dispositivo",
-                Card(1),
-                ButtonTone::Card(1),
-            )?,
-            button(
-                "Consulte as atualizações do OneDesk",
-                Card(2),
-                ButtonTone::Card(2),
-            )?,
-            button(
-                "Abra os relatórios de diagnóstico",
-                Card(3),
-                ButtonTone::Card(3),
-            )?,
-            button(
-                "Controle quem pode usar seus convites",
-                Card(4),
-                ButtonTone::Card(4),
-            )?,
-        ];
         let mut viewport = nwg::Frame::default();
         nwg::Frame::builder()
             .parent(&window)
@@ -280,9 +253,12 @@ impl Dashboard {
             .ex_flags(nwg::ListViewExFlags::FULL_ROW_SELECT)
             .build(&mut list)?;
         style::share_image_lists(&list);
-        let device_icons = [device_icons(40)?, device_icons(20)?];
+        style::prepare_device_list(&list.handle);
+        let device_icons = [device_tiles()?, device_icons(20)?];
         list.set_image_list(Some(&device_icons[0]), nwg::ListViewImageListType::Normal);
         list.set_image_list(Some(&device_icons[1]), nwg::ListViewImageListType::Small);
+        style::space_device_tiles(&list);
+        style::color_device_list(&list.handle);
         list.insert_column("Computador");
         theme.place(&list.handle, Devices);
         let mut notice = nwg::Notice::default();
@@ -310,7 +286,6 @@ impl Dashboard {
             minimize,
             maximize,
             close,
-            cards,
             home_tab,
             session_tab,
             session_page,
@@ -320,8 +295,7 @@ impl Dashboard {
             list,
             _device_icons: device_icons,
             visible_devices: RefCell::new(Vec::new()),
-            favorites_only: Cell::new(false),
-            grid_mode: Cell::new(true),
+            favorites_only,
             recent,
             favorites,
             grid,
@@ -389,17 +363,6 @@ impl Dashboard {
             }
         } else if handle == self.close.handle {
             nwg::stop_thread_dispatch();
-        } else if handle == self.cards[0].handle {
-            self.entered.set_focus();
-        } else if handle == self.cards[1].handle {
-            self.button_event(self.copy.handle);
-        } else if handle == self.cards[2].handle {
-            self.updates.show_home();
-            self.refresh_library_visibility();
-        } else if handle == self.cards[3].handle {
-            let _ = crate::updates::diagnose();
-        } else if handle == self.cards[4].handle {
-            self.button_event(self.reset.handle);
         } else if self.updates.toggle_clicked(handle) {
             if self.updates.open() {
                 self.set_session_page(false);
@@ -416,12 +379,14 @@ impl Dashboard {
             self.refresh_list();
         } else if handle == self.grid.handle || handle == self.rows.handle {
             let grid = handle == self.grid.handle;
-            self.grid_mode.set(grid);
             self.list.set_list_style(if grid {
                 nwg::ListViewStyle::Icon
             } else {
                 nwg::ListViewStyle::Detailed
             });
+            if grid {
+                style::space_device_tiles(&self.list);
+            }
             self.list.set_column_width(0, -2);
             self.refresh_library_visibility();
         } else if handle == self.favorite.handle {
@@ -764,9 +729,6 @@ impl Dashboard {
 
     fn refresh_library_visibility(&self) {
         let visible = !self.updates.open() && !self.session_page.get();
-        for card in &self.cards {
-            card.set_visible(visible && !self.favorites_only.get());
-        }
         let empty = self.visible_devices.borrow().is_empty();
         self.library_surface.set(if !visible {
             LibrarySurface::Updates
@@ -778,6 +740,7 @@ impl Dashboard {
         self.library_title.set_visible(visible);
         for button in [&self.recent, &self.favorites] {
             button.set_visible(visible);
+            style::invalidate_control(&button.handle);
         }
         for button in [
             &self.grid,
@@ -788,17 +751,15 @@ impl Dashboard {
         ] {
             button.set_visible(visible && !empty);
         }
-        self.recent.set_text(if self.favorites_only.get() {
-            "Sessões recentes"
-        } else {
-            "• Sessões recentes"
-        });
-        self.favorites.set_text(if self.favorites_only.get() {
-            "• Favoritos"
-        } else {
+        self.library_title.set_text(if self.favorites_only.get() {
             "Favoritos"
+        } else {
+            "Sessões recentes"
         });
         self.list.set_visible(visible && !empty);
+        if visible && !empty {
+            style::color_device_list(&self.list.handle);
+        }
         self.empty_title.set_visible(visible && empty);
         self.empty_list.set_visible(visible && empty);
         let (title, hint) = if self.favorites_only.get() {
@@ -828,7 +789,7 @@ impl Dashboard {
         }
         self.share_state.set_visible(home);
         self.name.set_visible(home);
-        self.control.set_visible(home);
+        self.control.set_visible(home && self.incoming.get());
         self.reset.set_visible(home);
         self.session_tab.set_enabled(viewing);
         self.paste.set_enabled(!viewing);
@@ -859,8 +820,9 @@ impl Dashboard {
             .outgoing
             .borrow()
             .as_deref()
-            .and_then(|invite| invite.parse::<Invitation>().ok())
-            .map(|invite| invite.endpoint_id().fmt_short().to_string().to_uppercase());
+            .and_then(|invite| invite.split('|').nth(1))
+            .and_then(|id| id.parse::<iroh::EndpointId>().ok())
+            .map(|id| id.fmt_short().to_string().to_uppercase());
         self.share_state
             .set_text(address.as_deref().unwrap_or(if sharing {
                 "Aguardando…"
@@ -976,6 +938,23 @@ fn device_icons(size: i32) -> Result<nwg::ImageList> {
         include_bytes!("../mobile/assets/computador.png"),
         size as u32,
     )?);
+    Ok(images)
+}
+
+fn device_tiles() -> Result<nwg::ImageList> {
+    let mut tile = nwg::Bitmap::default();
+    nwg::Bitmap::builder()
+        .source_bin(Some(include_bytes!("../assets/windows/device-tile.png")))
+        .strict(true)
+        .build(&mut tile)?;
+    let mut images = nwg::ImageList::default();
+    nwg::ImageList::builder()
+        .size((244, 144))
+        .initial(1)
+        .build(&mut images)?;
+    if images.add_bitmap(&tile) < 0 {
+        return Err(io::Error::other("Não foi possível criar o cartão de computador").into());
+    }
     Ok(images)
 }
 
