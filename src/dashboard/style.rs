@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::layout::{Layout, MIN_SIZE, Slot};
 use super::menu;
+mod device_card;
 use windows_sys::Win32::UI::Controls::{MEASUREITEMSTRUCT, ODT_MENU};
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_MEASUREITEM;
 
@@ -71,7 +72,6 @@ pub(super) enum LabelTone {
     ConnectionText,
     LocalText,
     LocalMuted,
-    Text,
     FooterText,
     Accent,
 }
@@ -200,7 +200,7 @@ impl Theme {
                                 FillRect(draw.hdc, &rect, self.canvas.handle);
                             }
                         }
-                        Some(CDRF_DODEFAULT as isize)
+                        Some(device_card::paint(draw).unwrap_or(CDRF_DODEFAULT as isize))
                     }
                     WM_DRAWITEM if l != 0 => {
                         // Windows supplies this structure for the duration of WM_DRAWITEM.
@@ -252,6 +252,7 @@ impl Theme {
                             ),
                             Some(
                                 Slot::Grid
+                                | Slot::Compact
                                 | Slot::Rows
                                 | Slot::Revoke
                                 | Slot::LocalInfo
@@ -268,6 +269,7 @@ impl Theme {
                             Some(Slot::Connect) => Some("→"),
                             Some(Slot::Updates) => Some("☰"),
                             Some(Slot::Grid) => Some("▦"),
+                            Some(Slot::Compact) => Some("⠿"),
                             Some(Slot::Rows) => Some("≡"),
                             Some(Slot::HomeTab) if self.session_page.get() => Some("▣+"),
                             Some(Slot::NewTab) => Some("▣+"),
@@ -500,7 +502,6 @@ impl Theme {
             LabelTone::ConnectionText => (TEXT, &self.field),
             LabelTone::LocalText => (TEXT, &self.canvas),
             LabelTone::LocalMuted => (MUTED, &self.canvas),
-            LabelTone::Text => (TEXT, &self.canvas),
             LabelTone::FooterText => (TEXT, &self.banner),
             LabelTone::Accent => (ACCENT, &self.canvas),
         }
@@ -566,7 +567,7 @@ pub(super) fn relayout(window: &nwg::Window) {
 }
 
 pub(super) fn space_device_tiles(list: &nwg::ListView) {
-    let spacing = (225 << 16) | 304;
+    let spacing = (240 << 16) | 304;
     unsafe {
         SendMessageW(
             list.handle.hwnd().unwrap().cast(),
@@ -575,6 +576,19 @@ pub(super) fn space_device_tiles(list: &nwg::ListView) {
             spacing,
         )
     };
+}
+
+pub(super) fn selected_device_row(list: &nwg::ListView) -> Option<usize> {
+    use windows_sys::Win32::UI::Controls::{LVM_GETNEXTITEM, LVNI_SELECTED};
+    let row = unsafe {
+        SendMessageW(
+            list.handle.hwnd().unwrap().cast(),
+            LVM_GETNEXTITEM,
+            usize::MAX,
+            LVNI_SELECTED as isize,
+        )
+    };
+    usize::try_from(row).ok()
 }
 
 pub(super) fn color_device_list(handle: &nwg::ControlHandle) {
@@ -838,6 +852,11 @@ fn draw_button(
             Some(Slot::Paste) => Some(ChromeIcon::Paste),
             Some(Slot::Connect) => Some(ChromeIcon::Arrow),
             Some(Slot::Updates) => Some(ChromeIcon::Menu),
+            Some(Slot::Grid) => Some(ChromeIcon::Tiles),
+            Some(Slot::Compact) => Some(ChromeIcon::Compact),
+            Some(Slot::Rows) => Some(ChromeIcon::Rows),
+            Some(Slot::SessionControl) => Some(ChromeIcon::Keyboard),
+            Some(Slot::SessionFolder) => Some(ChromeIcon::Folder),
             Some(Slot::Revoke) => Some(ChromeIcon::Lock),
             _ => None,
         };
@@ -898,6 +917,11 @@ enum ChromeIcon {
     Paste,
     Menu,
     Lock,
+    Tiles,
+    Compact,
+    Rows,
+    Keyboard,
+    Folder,
 }
 
 impl ChromeIcon {
@@ -921,6 +945,32 @@ impl ChromeIcon {
                 &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, -1)],
                 &[(0, 2), (0, 5)],
             ],
+            Self::Tiles | Self::Compact => &[],
+            Self::Rows => &[
+                &[(-4, -6), (9, -6)],
+                &[(-4, 0), (9, 0)],
+                &[(-4, 6), (9, 6)],
+                &[(-9, -6), (-7, -6)],
+                &[(-9, 0), (-7, 0)],
+                &[(-9, 6), (-7, 6)],
+            ],
+            Self::Keyboard => &[
+                &[(-9, -5), (9, -5), (9, 5), (-9, 5), (-9, -5)],
+                &[(-6, 1), (-4, 1)],
+                &[(-2, 1), (0, 1)],
+                &[(2, 1), (4, 1)],
+                &[(6, 1), (7, 1)],
+                &[(-4, 3), (4, 3)],
+            ],
+            Self::Folder => &[&[
+                (-9, -7),
+                (-3, -7),
+                (0, -4),
+                (9, -4),
+                (9, 6),
+                (-9, 6),
+                (-9, -7),
+            ]],
         };
         let additions: &[&[(i32, i32)]] = if plus {
             &[&[(6, 9), (12, 9)], &[(9, 6), (9, 12)]]
@@ -930,6 +980,29 @@ impl ChromeIcon {
         unsafe {
             SelectObject(dc, GetStockObject(DC_PEN));
             SetDCPenColor(dc, color);
+            if matches!(self, Self::Tiles | Self::Compact) {
+                SelectObject(
+                    dc,
+                    GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH),
+                );
+                let rows: &[i32] = if matches!(self, Self::Tiles) {
+                    &[-8, 2]
+                } else {
+                    &[-8, -2, 4]
+                };
+                let height = if matches!(self, Self::Tiles) { 7 } else { 5 };
+                for &row in rows {
+                    for column in [-8, 2] {
+                        windows_sys::Win32::Graphics::Gdi::Ellipse(
+                            dc,
+                            x + column * dpi / 96,
+                            y + row * dpi / 96,
+                            x + (column + 7) * dpi / 96,
+                            y + (row + height) * dpi / 96,
+                        );
+                    }
+                }
+            }
             for path in paths.iter().chain(additions) {
                 let (start_x, start_y) = path[0];
                 MoveToEx(

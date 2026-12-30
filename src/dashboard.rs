@@ -104,6 +104,7 @@ struct Dashboard {
     recent: nwg::Button,
     favorites: nwg::Button,
     grid: nwg::Button,
+    compact: nwg::Button,
     rows: nwg::Button,
     favorite: nwg::Button,
     updates: UpdatePanel,
@@ -130,7 +131,7 @@ struct Dashboard {
     notice: nwg::Notice,
     _chrome_labels: Vec<nwg::Label>,
     home_labels: Vec<nwg::Label>,
-    _fonts: [nwg::Font; 6],
+    _fonts: [nwg::Font; 7],
     vault: Vault,
     devices: RefCell<Vec<Device>>,
     outgoing: RefCell<Option<String>>,
@@ -155,6 +156,7 @@ impl Dashboard {
         let strong = font("Segoe UI", 20, 400)?;
         let address = font("Segoe UI", 73, 600)?;
         let glyph = font("Segoe UI Symbol", 21, 400)?;
+        let category = font("Segoe UI", 25, 400)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
         let favorites_only = Rc::new(Cell::new(false));
@@ -165,14 +167,14 @@ impl Dashboard {
             favorites_only.clone(),
         );
         use ButtonTone::{Quiet, Secondary};
-        use LabelTone::{Accent, FooterText, LocalMuted, LocalText, Text, ToolbarText};
+        use LabelTone::{Accent, FooterText, LocalMuted, LocalText, ToolbarText};
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
         let mut chrome_labels = vec![label("OneDesk", Brand, &section, ToolbarText)?];
         let labels = vec![label("Este dispositivo", LocalTitle, &heading, LocalText)?];
         let session_address = label("", SessionAddress, &body, LabelTone::ConnectionText)?;
         let share_state = label("", ShareStateText, &address, Accent)?;
-        let library_title = label("Sessões recentes", LibraryTitle, &section, Text)?;
+        let library_title = label("Sessões recentes", LibraryTitle, &body, LocalMuted)?;
         let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
         let empty_list = label("", Slot::Empty, &body, LocalMuted)?;
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
@@ -236,18 +238,33 @@ impl Dashboard {
         let session_test = button("Iniciar ou parar diagnóstico (F8)", SessionTest, Quiet)?;
         let stop_viewing = button("Encerrar transmissão", StopViewing, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
-        let copy = button("Convidar", Copy, Secondary)?;
         let local_info = button("Sobre este dispositivo", LocalInfo, Quiet)?;
         let control = button("Alvo", Control, Quiet)?;
         let reset = button("Revogar convites", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
-        let recent = button("Sessões recentes", Recent, Quiet)?;
-        let favorites = button("Favoritos", Favorites, Quiet)?;
         let grid = button("Grade", Grid, Quiet)?;
+        let compact = button("Grade compacta", Compact, Quiet)?;
         let rows = button("Lista", Rows, Quiet)?;
         let favorite = button("Favoritar", Favorite, Quiet)?;
+        let recent = self::button(
+            &window,
+            &mut theme,
+            "Sessões recentes",
+            Recent,
+            &category,
+            Quiet,
+        )?;
+        let favorites = self::button(
+            &window,
+            &mut theme,
+            "Favoritos",
+            Favorites,
+            &category,
+            Quiet,
+        )?;
+        let copy = self::button(&window, &mut theme, "Convidar", Copy, &category, Secondary)?;
         let mut viewport = nwg::Frame::default();
         nwg::Frame::builder()
             .parent(&window)
@@ -329,6 +346,7 @@ impl Dashboard {
             recent,
             favorites,
             grid,
+            compact,
             rows,
             favorite,
             updates,
@@ -341,7 +359,7 @@ impl Dashboard {
             notice,
             _chrome_labels: chrome_labels,
             home_labels: labels,
-            _fonts: [heading, section, body, strong, address, glyph],
+            _fonts: [heading, section, body, strong, address, glyph, category],
             vault,
             devices: RefCell::new(devices),
             outgoing: RefCell::new(None),
@@ -361,7 +379,9 @@ impl Dashboard {
             self.poll(SessionKind::Share);
             self.poll(SessionKind::View);
             self.updates.poll(self.session_active());
-        } else if event == E::OnListViewItemChanged && handle == self.list.handle {
+        } else if matches!(event, E::OnListViewItemChanged | E::OnListViewClick)
+            && handle == self.list.handle
+        {
             self.refresh_buttons();
         } else if (event == E::OnListViewDoubleClick && handle == self.list.handle)
             || (event == E::OnButtonClick && handle == self.join.handle)
@@ -453,14 +473,19 @@ impl Dashboard {
         } else if handle == self.recent.handle || handle == self.favorites.handle {
             self.favorites_only.set(handle == self.favorites.handle);
             self.refresh_list();
-        } else if handle == self.grid.handle || handle == self.rows.handle {
-            let grid = handle == self.grid.handle;
-            self.list.set_list_style(if grid {
+        } else if [&self.grid, &self.compact, &self.rows]
+            .iter()
+            .any(|button| handle == button.handle)
+        {
+            let view = if handle == self.grid.handle {
                 nwg::ListViewStyle::Icon
+            } else if handle == self.compact.handle {
+                nwg::ListViewStyle::SmallIcon
             } else {
                 nwg::ListViewStyle::Detailed
-            });
-            if grid {
+            };
+            self.list.set_list_style(view);
+            if handle == self.grid.handle {
                 style::space_device_tiles(&self.list);
             }
             self.list.set_column_width(0, -2);
@@ -831,8 +856,7 @@ impl Dashboard {
     }
 
     fn selected_device(&self) -> Option<usize> {
-        self.list
-            .selected_item()
+        style::selected_device_row(&self.list)
             .and_then(|row| self.visible_devices.borrow().get(row).copied())
     }
 
@@ -904,15 +928,10 @@ impl Dashboard {
             button.set_visible(visible);
             style::invalidate_control(&button.handle);
         }
-        for button in [
-            &self.grid,
-            &self.rows,
-            &self.join,
-            &self.favorite,
-            &self.forget,
-        ] {
-            button.set_visible(visible && !empty);
+        for button in [&self.grid, &self.compact, &self.rows] {
+            button.set_visible(visible);
         }
+        self.refresh_device_actions(visible);
         self.library_title.set_text(if self.favorites_only.get() {
             "Favoritos"
         } else {
@@ -946,6 +965,7 @@ impl Dashboard {
         let invite_ready = self.outgoing.borrow().is_some();
         let selected = self.selected_device();
         let home = !self.session_page.get();
+        self.refresh_device_actions(home && !self.updates.open());
         for label in &self.home_labels {
             label.set_visible(home);
         }
@@ -1015,6 +1035,13 @@ impl Dashboard {
                     .as_deref()
                     .unwrap_or(if sharing { "—" } else { "Indisponível" }),
             );
+    }
+
+    fn refresh_device_actions(&self, visible: bool) {
+        let selected = visible && self.selected_device().is_some();
+        for button in [&self.join, &self.favorite, &self.forget] {
+            button.set_visible(selected);
+        }
     }
 }
 
@@ -1150,7 +1177,7 @@ fn device_tiles() -> Result<nwg::ImageList> {
         .build(&mut tile)?;
     let mut images = nwg::ImageList::default();
     nwg::ImageList::builder()
-        .size((292, 192))
+        .size((292, 224))
         .initial(1)
         .build(&mut images)?;
     if images.add_bitmap(&tile) < 0 {
