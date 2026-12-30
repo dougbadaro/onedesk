@@ -28,8 +28,16 @@ final class RemoteKeyboard extends EditText {
 
     void open() {
         requestFocus();
-        post(() -> getContext().getSystemService(InputMethodManager.class)
-                .showSoftInput(this, InputMethodManager.SHOW_IMPLICIT));
+        post(() -> {
+            if (hasFocus()) getContext().getSystemService(InputMethodManager.class)
+                    .showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+        });
+    }
+
+    void close() {
+        getContext().getSystemService(InputMethodManager.class)
+                .hideSoftInputFromWindow(getWindowToken(), 0);
+        clearFocus();
     }
 
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {

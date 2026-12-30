@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JIntArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use onedesk::control_wire::Event;
 use onedesk::internet::{Internet, InternetStream, Latency};
 use onedesk::protocol;
@@ -78,6 +78,21 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeControl
         .unwrap()
         .get(&handle)
         .map_or(-1, |session| session.control.status())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeTakeClipboard(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let text = SESSIONS
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .and_then(|session| session.control.take_clipboard());
+    text.and_then(|text| env.new_string(text).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[unsafe(no_mangle)]

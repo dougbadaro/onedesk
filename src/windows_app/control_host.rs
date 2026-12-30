@@ -7,8 +7,10 @@ use onedesk::internet::ControlStream;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
+use super::control_clipboard::Clipboard;
 use super::control_wire::{
-    Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE, TEXT_GREETING, reply,
+    CLIPBOARD_GREETING, Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE,
+    TEXT_GREETING, clipboard_header, reply,
 };
 use super::probe::HostProbe;
 
@@ -48,7 +50,15 @@ fn run(
 ) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
-    if ![TEXT_GREETING, GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting) {
+    if ![
+        CLIPBOARD_GREETING,
+        TEXT_GREETING,
+        GREETING,
+        PREVIOUS_GREETING,
+        LEGACY_GREETING,
+    ]
+    .contains(&&greeting)
+    {
         return Err(io::Error::other("Protocolo de controle incompatível."));
     }
     if !permission.lock().unwrap().allows_control() {
@@ -56,6 +66,7 @@ fn run(
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
+    let clipboard = (&greeting == CLIPBOARD_GREETING).then(Clipboard::start);
     stream.write_packet(&grant)?;
     println!("Controle remoto ativo.");
     let result = input_loop(
@@ -63,7 +74,8 @@ fn run(
         permission,
         grant,
         (&greeting == GREETING).then_some(probes),
-        &greeting == TEXT_GREETING,
+        &greeting == TEXT_GREETING || clipboard.is_some(),
+        clipboard,
     );
     println!("Controle remoto encerrado.");
     result
@@ -75,6 +87,7 @@ fn input_loop(
     grant: [u8; 8],
     probes: Option<&HostProbe>,
     text: bool,
+    mut clipboard: Option<Clipboard>,
 ) -> io::Result<()> {
     loop {
         let mut packet = [0; PACKET];
@@ -114,6 +127,17 @@ fn input_loop(
             let elapsed = u32::try_from(received.elapsed().as_micros()).unwrap_or(u32::MAX);
             let response: [u8; RESPONSE] = reply(id, elapsed, applied);
             stream.write_packet(&response)?;
+        }
+        if matches!(event, Event::Pulse)
+            && let Some(clipboard) = &mut clipboard
+            && let Some(text) = clipboard.take_text()
+        {
+            let online = permission.lock().unwrap().allows_control();
+            if online {
+                let mut packet = clipboard_header(text.len()).to_vec();
+                packet.extend_from_slice(text.as_bytes());
+                stream.write_packet(&packet)?;
+            }
         }
     }
 }

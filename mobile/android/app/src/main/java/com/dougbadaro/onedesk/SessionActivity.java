@@ -2,11 +2,14 @@ package com.dougbadaro.onedesk;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.net.Uri;
 import android.view.Gravity;
@@ -22,6 +25,7 @@ import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import java.io.IOException;
@@ -44,6 +48,7 @@ public final class SessionActivity extends Activity {
     private static native void nativeKey(long handle, int scan, boolean extended, boolean down);
     private static native void nativeText(long handle, String value);
     private static native void nativeRelease(long handle);
+    private static native String nativeTakeClipboard(long handle);
 
     private TextView sessionStatus;
     private TextView latency;
@@ -59,6 +64,8 @@ public final class SessionActivity extends Activity {
     private Viewer viewer;
     private SavedPc savedPc;
     private RemoteKeyboard keyboard;
+    private Button keyboardButton;
+    private boolean keyboardShown, inForeground;
     private int controlStatus;
     private boolean viewOnly;
     private boolean touchEnabled;
@@ -66,6 +73,7 @@ public final class SessionActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         videoProfile = Math.max(0, Math.min(3,
                 getPreferences(MODE_PRIVATE).getInt("native_video_profile", 3)));
         savedPc = new SavedPc(this);
@@ -84,7 +92,10 @@ public final class SessionActivity extends Activity {
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                     | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+            keyboardShown = insets.isVisible(WindowInsetsCompat.Type.ime());
+            if (keyboardButton != null) keyboardButton.setContentDescription(keyboardAction());
             return insets;
         });
 
@@ -110,31 +121,23 @@ public final class SessionActivity extends Activity {
         latency.setOnClickListener(ignored -> showLatencyDetails());
         sessionInfo.addView(latency);
         toolbar.addView(sessionInfo, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button end = new Button(this);
-        end.setText("⌘");
-        end.setContentDescription("Menu da sessão");
-        end.setAllCaps(false);
-        end.setTextColor(0xfff8f8f8);
-        end.setTextSize(22);
-        end.setPadding(0, 0, 0, 0);
-        end.setMinWidth(0);
-        end.setMinimumWidth(0);
-        end.setStateListAnimator(null);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xee161616);
-        pill.setCornerRadius(dp(11));
-        end.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(0x33ffffff), pill, null));
-        end.setOnClickListener(this::showSessionMenu);
+        Button menu = sessionButton("⌘", "Menu da sessão");
+        menu.setOnClickListener(this::showSessionMenu);
+        keyboardButton = sessionButton("⌨", keyboardAction());
+        keyboardButton.setEnabled(false);
+        keyboardButton.setOnClickListener(ignored -> toggleKeyboard());
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
 
         screen = new ScreenView(this);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         viewport.addView(screen.cursorOverlay(), new FrameLayout.LayoutParams(-1, -1));
-        FrameLayout.LayoutParams menuPosition = new FrameLayout.LayoutParams(dp(48), dp(48),
-                Gravity.END | Gravity.CENTER_VERTICAL);
-        viewport.addView(end, menuPosition);
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.addView(keyboardButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        controls.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        viewport.addView(controls, new FrameLayout.LayoutParams(dp(48), -2,
+                Gravity.END | Gravity.CENTER_VERTICAL));
         keyboard = new RemoteKeyboard(this, new RemoteKeyboard.Input() {
             @Override public void text(String value) { nativeText(handle(), value); }
             @Override public void key(int scan, boolean extended, boolean down) {
@@ -150,6 +153,45 @@ public final class SessionActivity extends Activity {
         latency.postDelayed(refreshLatency, 500);
     }
 
+    private Button sessionButton(String symbol, String description) {
+        Button button = new Button(this);
+        button.setText(symbol);
+        button.setContentDescription(description);
+        button.setAllCaps(false);
+        button.setTextColor(0xfff8f8f8);
+        button.setTextSize(22);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setStateListAnimator(null);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xee161616);
+        pill.setCornerRadius(dp(11));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), pill, null));
+        return button;
+    }
+
+    private String keyboardAction() {
+        return keyboardShown ? "Ocultar teclado virtual" : "Abrir teclado virtual";
+    }
+
+    private void toggleKeyboard() {
+        if (keyboardShown) keyboard.close();
+        else if (touchEnabled && controlStatus == 1) keyboard.open();
+    }
+
+    private void syncClipboard(long active) {
+        String text = nativeTakeClipboard(active);
+        if (!inForeground || text == null) return;
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        if (manager == null) return;
+        ClipData copied = ClipData.newPlainText("OneDesk", text);
+        PersistableBundle extras = new PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        copied.getDescription().setExtras(extras);
+        manager.setPrimaryClip(copied);
+    }
+
     private long handle() {
         Viewer active = viewer;
         return active == null ? 0 : active.nativeHandle;
@@ -159,6 +201,7 @@ public final class SessionActivity extends Activity {
         long active = handle();
         controlStatus = active == 0 ? 0 : nativeControlStatus(active);
         boolean enabled = controlStatus > 0 && !viewOnly;
+        keyboardButton.setEnabled(keyboardShown || (enabled && controlStatus == 1));
         if (enabled != touchEnabled) {
             if (!enabled) nativeRelease(active);
             touchEnabled = enabled;
@@ -170,15 +213,16 @@ public final class SessionActivity extends Activity {
     private void showSessionMenu(View anchor) {
         refreshControl();
         PopupMenu popup = new PopupMenu(this, anchor, Gravity.END);
-        popup.getMenu().add(0, 1, 0, "Teclado remoto").setEnabled(touchEnabled && controlStatus == 1);
+        popup.getMenu().add(0, 1, 0, keyboardAction()).setEnabled(keyboardButton.isEnabled());
         popup.getMenu().add(0, 2, 0, viewOnly ? "Ativar controle" : "Só visualizar").setEnabled(controlStatus > 0);
         popup.getMenu().add(0, 3, 0, "Qualidade e tamanho da imagem");
         popup.getMenu().add(0, 4, 0, "Dados da sessão");
         popup.getMenu().add(0, 5, 0, "Modo teste");
+        popup.getMenu().add(0, 7, 0, "Copiar seleção do PC").setEnabled(touchEnabled);
         popup.getMenu().add(0, 6, 0, "Encerrar sessão");
         popup.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
-                case 1: keyboard.open(); return true;
+                case 1: toggleKeyboard(); return true;
                 case 2:
                     viewOnly = !viewOnly;
                     refreshControl();
@@ -186,6 +230,13 @@ public final class SessionActivity extends Activity {
                 case 3: chooseProfile(); return true;
                 case 4: showLatencyDetails(); return true;
                 case 5: diagnosticOptions(); return true;
+                case 7:
+                    long active = handle();
+                    nativeKey(active, 29, false, true);
+                    nativeKey(active, 46, false, true);
+                    nativeKey(active, 46, false, false);
+                    nativeKey(active, 29, false, false);
+                    return true;
                 case 6:
                     if (report == null) complete(null);
                     else new AlertDialog.Builder(this).setTitle("Encerrar sessão")
@@ -206,9 +257,15 @@ public final class SessionActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        inForeground = false;
         if (screen != null) screen.cancelPointerGesture();
         nativeRelease(handle());
         super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        inForeground = true;
     }
 
     private int dp(int value) {
@@ -242,6 +299,7 @@ public final class SessionActivity extends Activity {
             Viewer active = viewer;
             if (active == null) return;
             refreshControl();
+            syncClipboard(active.nativeHandle);
             long now = SystemClock.elapsedRealtime();
             if (active.nativeHandle != 0 && now - lastProfileSent >= 3000) {
                 nativeProfile(active.nativeHandle, videoProfile + 1);

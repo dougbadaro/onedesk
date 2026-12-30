@@ -1,9 +1,26 @@
+pub const CLIPBOARD_GREETING: &[u8; 8] = b"ODCTRL05";
 pub const TEXT_GREETING: &[u8; 8] = b"ODCTRL04";
 pub const GREETING: &[u8; 8] = b"ODCTRL03";
 pub const PREVIOUS_GREETING: &[u8; 8] = b"ODCTRL02";
 pub const LEGACY_GREETING: &[u8; 8] = b"ODCTRL01";
 pub const PACKET: usize = 22;
 pub const RESPONSE: usize = 9;
+pub const MAX_CLIPBOARD: usize = 64 * 1024;
+pub const CLIPBOARD_RESPONSE: u8 = 2;
+
+pub fn clipboard_header(length: usize) -> [u8; RESPONSE] {
+    let mut packet = reply(0, length as u32, false);
+    packet[8] = CLIPBOARD_RESPONSE;
+    packet
+}
+
+pub fn clipboard_length(header: [u8; RESPONSE]) -> Option<usize> {
+    let length = u32::from_be_bytes(header[4..8].try_into().unwrap()) as usize;
+    (header[..4] == [0; 4]
+        && header[8] == CLIPBOARD_RESPONSE
+        && (1..=MAX_CLIPBOARD).contains(&length))
+    .then_some(length)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -127,6 +144,14 @@ pub fn reply(id: u32, micros: u32, applied: bool) -> [u8; RESPONSE] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_clipboard_frames_from_acknowledgements_and_bounds_the_payload() {
+        assert_eq!(clipboard_length(clipboard_header(80)), Some(80));
+        assert_eq!(clipboard_length(clipboard_header(0)), None);
+        assert_eq!(clipboard_length(clipboard_header(MAX_CLIPBOARD + 1)), None);
+        assert_eq!(clipboard_length(reply(0, 80, true)), None);
+    }
 
     #[test]
     fn accepts_only_events_with_the_current_grant() {

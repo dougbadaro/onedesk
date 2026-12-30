@@ -5,7 +5,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use onedesk::control_wire::{Event, GREETING, RESPONSE, TEXT_GREETING};
+use onedesk::control_wire::{
+    CLIPBOARD_GREETING, CLIPBOARD_RESPONSE, Event, GREETING, RESPONSE, TEXT_GREETING,
+    clipboard_length,
+};
 use onedesk::internet::ControlStream;
 
 const QUEUE_LIMIT: usize = 128;
@@ -21,6 +24,7 @@ struct Shared {
     status: AtomicI32,
     stopped: AtomicBool,
     queue: Mutex<InputQueue>,
+    clipboard: Mutex<Option<String>>,
     wake: Condvar,
 }
 
@@ -68,6 +72,10 @@ impl Control {
         self.0.status.load(Ordering::Acquire)
     }
 
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.0.clipboard.lock().unwrap().take()
+    }
+
     pub fn send(&self, event: Event) {
         let mut queue = self.0.queue.lock().unwrap();
         let status = self.status();
@@ -87,7 +95,7 @@ impl Drop for Control {
     }
 }
 
-fn reconnect(shared: &Shared, open: &impl Fn() -> io::Result<ControlStream>) {
+fn reconnect(shared: &Arc<Shared>, open: &impl Fn() -> io::Result<ControlStream>) {
     let handshake = |greeting: &[u8; 8]| -> io::Result<_> {
         let mut stream = open()?;
         stream.write_packet(greeting)?;
@@ -97,18 +105,21 @@ fn reconnect(shared: &Shared, open: &impl Fn() -> io::Result<ControlStream>) {
     };
     let mut failures = 0u32;
     while !shared.stopped.load(Ordering::Acquire) {
-        let (channel, mode) = match handshake(TEXT_GREETING) {
-            Ok(channel) => (Ok(channel), 1),
-            Err(_) if !shared.stopped.load(Ordering::Acquire) => (handshake(GREETING), 2),
-            Err(error) => (Err(error), 0),
-        };
-        if let Ok((stream, grant)) = channel {
+        let channel = [(CLIPBOARD_GREETING, 1), (TEXT_GREETING, 1), (GREETING, 2)]
+            .into_iter()
+            .take_while(|_| !shared.stopped.load(Ordering::Acquire))
+            .find_map(|(greeting, mode)| {
+                handshake(greeting)
+                    .ok()
+                    .map(|(stream, grant)| (stream, grant, mode, greeting == CLIPBOARD_GREETING))
+            });
+        if let Some((stream, grant, mode, clipboard)) = channel {
             if shared.stopped.load(Ordering::Acquire) {
                 break;
             }
             failures = 0;
             shared.status.store(mode, Ordering::Release);
-            send_events(shared, stream, grant);
+            send_events(shared, stream, grant, clipboard);
         } else {
             failures = failures.saturating_add(1);
         }
@@ -127,20 +138,40 @@ fn reconnect(shared: &Shared, open: &impl Fn() -> io::Result<ControlStream>) {
     }
 }
 
-fn send_events(shared: &Shared, stream: ControlStream, grant: [u8; 8]) {
+fn send_events(shared: &Arc<Shared>, stream: ControlStream, grant: [u8; 8], clipboard: bool) {
     let (mut writer, mut reader) = stream.split();
     let connected = Arc::new(AtomicBool::new(true));
     let receiving = connected.clone();
+    let incoming = shared.clone();
     thread::spawn(move || {
         while receiving.load(Ordering::Acquire) {
+            let mut header = [0; RESPONSE];
             if reader
-                .read_packet(&mut [0; RESPONSE], Duration::from_secs(4))
+                .read_packet(&mut header, Duration::from_secs(4))
                 .is_err()
             {
-                receiving.store(false, Ordering::Release);
                 break;
             }
+            if clipboard && header[8] == CLIPBOARD_RESPONSE {
+                let Some(length) = clipboard_length(header) else {
+                    break;
+                };
+                let mut bytes = vec![0; length];
+                if reader
+                    .read_packet(&mut bytes, Duration::from_secs(4))
+                    .is_err()
+                {
+                    break;
+                }
+                if let Ok(text) = String::from_utf8(bytes) {
+                    let mut latest = incoming.clipboard.lock().unwrap();
+                    if receiving.load(Ordering::Acquire) {
+                        *latest = Some(text);
+                    }
+                }
+            }
         }
+        receiving.store(false, Ordering::Release);
     });
     let mut pulse = Instant::now();
     while connected.load(Ordering::Acquire) {
@@ -172,13 +203,14 @@ fn send_events(shared: &Shared, stream: ControlStream, grant: [u8; 8]) {
         }
     }
     connected.store(false, Ordering::Release);
+    shared.clipboard.lock().unwrap().take();
     let _ = writer.write_packet(&Event::Release.encode(grant, 0));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use onedesk::control_wire::{PACKET, reply};
+    use onedesk::control_wire::{PACKET, clipboard_header, reply};
     use onedesk::internet::Internet;
     use onedesk::session::CODE_LEN;
     use std::sync::mpsc;
@@ -231,9 +263,15 @@ mod tests {
                 input
                     .read_packet(&mut greeting, Duration::from_secs(4))
                     .unwrap();
-                assert_eq!(&greeting, TEXT_GREETING);
+                assert_eq!(&greeting, CLIPBOARD_GREETING);
                 let grant = [number; 8];
                 input.write_packet(&grant).unwrap();
+                if number == 1 {
+                    let text = "Seleção do PC\nà bientôt".as_bytes();
+                    let mut copied = clipboard_header(text.len()).to_vec();
+                    copied.extend_from_slice(text);
+                    input.write_packet(&copied).unwrap();
+                }
                 loop {
                     let mut packet = [0; PACKET];
                     input
@@ -259,6 +297,15 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(control.status(), 1);
+        let copied = loop {
+            if let Some(text) = control.take_clipboard() {
+                break text;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(copied, "Seleção do PC\nà bientôt");
+        assert_eq!(control.take_clipboard(), None);
         for event in [
             Event::Point {
                 x: 32000,

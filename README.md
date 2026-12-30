@@ -68,7 +68,9 @@ Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único 
 
 ## Testar a imagem nativa sem perdas
 
-Atualize Windows e Android e reconecte. O controle do PC é ativado ao conectar. No Android, deslize um dedo para mover o cursor e toque para clicar na posição atual dele. Mantenha o toque para usar o botão direito, toque duas vezes mantendo o segundo toque para arrastar e deslize com dois dedos para rolar. Abra o botão na lateral da sessão para usar o **Teclado remoto** ou voltar a **Só visualizar**.
+Atualize Windows e Android e reconecte. O controle do PC é ativado ao conectar. No Android, deslize um dedo para mover o cursor e toque para clicar na posição atual dele. Mantenha o toque para usar o botão direito, toque duas vezes mantendo o segundo toque para arrastar e deslize com dois dedos para rolar. Toque no ícone de teclado para abrir ou ocultar o teclado virtual. O teclado físico do tablet também funciona durante o controle.
+
+Com Windows e Android na versão 0.5.24 ou posterior, textos copiados no PC durante a sessão chegam à área de transferência do Android. Para copiar pelo tablet sem teclado físico, selecione o texto no PC e abra **Menu da sessão → Copiar seleção do PC**.
 
 No Android, cada PC é salvo após receber o primeiro quadro. Em **Computadores recentes**, toque no cartão para reconectar ou use **Renomear** e **Remover** no computador escolhido.
 
