@@ -8,6 +8,7 @@ import android.content.Intent;
 import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.BaseActivityEventListener;
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.WritableArray;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.facebook.react.bridge.LifecycleEventListener;
@@ -62,14 +63,29 @@ public final class OneDeskPackage implements ReactPackage {
         }
 
         @ReactMethod
-        public void saved(Promise promise) {
-            promise.resolve(savedPc.load() != null);
+        public void computers(Promise promise) {
+            try {
+                WritableArray result = Arguments.createArray();
+                for (RecentComputers.Computer device : savedPc.list()) {
+                    WritableMap summary = Arguments.createMap();
+                    summary.putString("id", device.id);
+                    summary.putString("name", device.name);
+                    result.pushMap(summary);
+                }
+                promise.resolve(result);
+            } catch (Exception error) {
+                promise.reject("history", "Não foi possível ler os computadores salvos.");
+            }
         }
 
         @ReactMethod
-        public void forget(Promise promise) {
-            savedPc.forget();
-            promise.resolve(savedPc.load() == null);
+        public void forget(String id, Promise promise) {
+            promise.resolve(savedPc.forget(id));
+        }
+
+        @ReactMethod
+        public void rename(String id, String name, Promise promise) {
+            promise.resolve(savedPc.rename(id, name));
         }
 
         @ReactMethod
@@ -84,15 +100,15 @@ public final class OneDeskPackage implements ReactPackage {
         }
 
         @ReactMethod
-        public void open(String invite, boolean saved, Promise promise) {
+        public void open(String invite, String computer, Promise promise) {
             withActivity(promise, activity -> {
                 if (pending != null) {
                     promise.reject("session", "Uma sessão já está aberta.");
                     return;
                 }
-                Intent intent = new Intent(activity, SessionActivity.class)
-                        .putExtra("saved", saved);
-                if (!saved) intent.putExtra("invite", invite);
+                Intent intent = new Intent(activity, SessionActivity.class);
+                if (computer == null) intent.putExtra("invite", invite);
+                else intent.putExtra("computer", computer);
                 pending = promise;
                 try {
                     activity.startActivityForResult(intent, VIEW_SCREEN);

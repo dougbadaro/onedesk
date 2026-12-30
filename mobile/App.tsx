@@ -24,11 +24,14 @@ type UpdateOffer = {
   error?: string;
 };
 
+type Computer = {id: string; name: string};
+
 type OneDeskPlatform = {
-  saved(): Promise<boolean>;
-  forget(): Promise<boolean>;
+  computers(): Promise<Computer[]>;
+  forget(id: string): Promise<boolean>;
+  rename(id: string, name: string): Promise<boolean>;
   paste(): Promise<string | null>;
-  open(invite: string, saved: boolean): Promise<string | null>;
+  open(invite: string, saved: string | null): Promise<string | null>;
   checkUpdate(): Promise<UpdateOffer | null>;
   actOnUpdate(): Promise<void>;
 };
@@ -105,7 +108,10 @@ function Home() {
   const tablet = width >= 700;
   const [invite, setInvite] = useState('');
   const [focused, setFocused] = useState(false);
-  const [hasComputer, setHasComputer] = useState(false);
+  const [computers, setComputers] = useState<Computer[]>([]);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [savingName, setSavingName] = useState(false);
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState('');
   const [offer, setOffer] = useState<UpdateOffer | null>(null);
@@ -113,10 +119,10 @@ function Home() {
   useEffect(() => {
     let active = true;
     let receivedUpdate = false;
-    native.saved().then(value => {
-      if (active) setHasComputer(value);
+    native.computers().then(value => {
+      if (active) setComputers(value);
     }, () => {
-      if (active) setNotice('Falha ao abrir o PC salvo.');
+      if (active) setNotice('Falha ao abrir os computadores salvos.');
     });
     const listener = Platform.OS === 'android'
       ? DeviceEventEmitter.addListener('OneDeskUpdate', (value: UpdateOffer | null) => {
@@ -135,7 +141,7 @@ function Home() {
     };
   }, []);
 
-  async function open(saved: boolean) {
+  async function open(saved: string | null) {
     const value = invite.trim();
     if (!saved && !value) {
       setNotice('Cole o convite completo do OneDesk.');
@@ -147,9 +153,8 @@ function Home() {
     try {
       const outcome = await native.open(value, saved);
       setNotice(outcome ?? '');
-      const hasSaved = await native.saved();
-      setHasComputer(hasSaved);
-      if (!outcome && hasSaved) setInvite('');
+      setComputers(await native.computers());
+      if (!outcome && !saved) setInvite('');
     } catch {
       setNotice('Não foi possível abrir a sessão.');
     } finally {
@@ -171,17 +176,45 @@ function Home() {
     }
   }
 
-  async function forget() {
+  async function forget(device: Computer) {
     try {
-      if (await native.forget()) {
-        setHasComputer(false);
+      if (await native.forget(device.id)) {
+        setComputers(await native.computers());
+        if (renaming === device.id) setRenaming(null);
         setNotice('');
         return;
       }
     } catch {
       // A mensagem também cobre falhas da plataforma.
     }
-    setNotice('Não foi possível remover o PC salvo.');
+    setNotice('Não foi possível remover este computador.');
+  }
+
+  function confirmRemoval(device: Computer) {
+    Alert.alert('Remover computador', `Remover “${device.name}” dos recentes?`, [
+      {text: 'Cancelar', style: 'cancel'},
+      {text: 'Remover', style: 'destructive', onPress: () => void forget(device)},
+    ]);
+  }
+
+  async function saveName(id: string) {
+    if (savingName || !name.trim()) return;
+    const title = name.trim();
+    Keyboard.dismiss();
+    setSavingName(true);
+    try {
+      if (await native.rename(id, title)) {
+        setComputers(items => items.map(device => device.id === id ? {...device, name: title} : device));
+        setRenaming(null);
+        setNotice('');
+        return;
+      }
+    } catch {
+      // Mantém o nome digitado para tentar novamente.
+    } finally {
+      setSavingName(false);
+    }
+    setNotice('Não foi possível renomear este computador.');
   }
 
   return (
@@ -193,7 +226,6 @@ function Home() {
       <View style={styles.header}>
         <Pressable style={styles.headerButton} accessibilityRole="button" accessibilityLabel="Menu"
           onPress={() => Alert.alert('OneDesk', 'Conecte ao computador com o convite do OneDesk.', [
-            ...(hasComputer ? [{text: 'Remover PC salvo', onPress: () => void forget()}] : []),
             {text: 'Fechar', style: 'cancel'},
           ])}>
           <Text style={styles.headerIcon}>☰</Text>
@@ -222,12 +254,12 @@ function Home() {
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onChangeText={setInvite}
-              onSubmitEditing={() => { if (!opening) void open(false); }}
+              onSubmitEditing={() => { if (!opening) void open(null); }}
             />
             <Action disabled={opening} onPress={() => void paste()}>Colar</Action>
           </View>
           <View style={styles.connectionActions}>
-            <Action tone="primary" disabled={opening} onPress={() => void open(false)}>
+            <Action tone="primary" disabled={opening} onPress={() => void open(null)}>
               {opening ? 'Conectando…' : 'Conectar'}
             </Action>
           </View>
@@ -244,16 +276,44 @@ function Home() {
           <View style={styles.libraryBar}>
             <Text accessibilityRole="header" style={styles.section}>Computadores recentes</Text>
           </View>
-          {hasComputer ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Reconectar ao último PC"
-              disabled={opening} onPress={() => void open(true)}
-              style={[styles.deviceTile, opening && styles.dimmed]}>
-              <View style={styles.preview}>
-                <Image source={require('./assets/computador.png')} style={styles.deviceIcon} />
-              </View>
-              <Text style={styles.itemTitle}>Último PC conectado</Text>
-            </Pressable>
-          ) : <Text style={styles.body}>Os computadores aparecem aqui após a primeira conexão.</Text>}
+          {computers.length === 0 ? (
+            <Text style={styles.body}>Os computadores aparecem aqui após a primeira conexão.</Text>
+          ) : (
+            <View style={styles.devices}>
+              {computers.map(device => (
+                <View key={device.id} style={[styles.deviceTile, tablet && styles.tabletTile]}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Reconectar a ${device.name}`}
+                    disabled={opening || savingName} onPress={() => void open(device.id)}
+                    style={opening && styles.dimmed}>
+                    <View style={styles.preview}>
+                      <Image source={require('./assets/computador.png')} style={styles.deviceIcon} />
+                    </View>
+                    <Text numberOfLines={1} style={styles.itemTitle}>{device.name}</Text>
+                  </Pressable>
+                  {renaming === device.id ? (
+                    <View style={styles.deviceEditor}>
+                      <TextInput accessibilityLabel="Novo nome do computador" autoFocus
+                        maxLength={60} style={styles.renameInput} value={name}
+                        onChangeText={setName} onSubmitEditing={() => void saveName(device.id)}
+                        editable={!savingName} returnKeyType="done" />
+                      <View style={styles.deviceActions}>
+                        <Action disabled={savingName} onPress={() => setRenaming(null)}>Cancelar</Action>
+                        <Action tone="primary" disabled={savingName || !name.trim()}
+                          onPress={() => void saveName(device.id)}>Salvar</Action>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.deviceActions}>
+                      <Action disabled={opening || savingName}
+                        onPress={() => {setName(device.name); setRenaming(device.id);}}>Renomear</Action>
+                      <Action disabled={opening || savingName}
+                        onPress={() => confirmRemoval(device)}>Remover</Action>
+                    </View>
+                  )}
+                </View>
+              ))}
+            </View>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -281,9 +341,15 @@ const styles = StyleSheet.create({
   connectionActions: {alignItems: 'center'},
   libraryBar: {borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.border,
     paddingVertical: 10, marginTop: 20},
-  deviceTile: {alignSelf: 'flex-start', width: '100%', maxWidth: 270, borderRadius: 6,
+  devices: {flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start'},
+  deviceTile: {width: '100%', maxWidth: 340, borderRadius: 6,
     overflow: 'hidden', backgroundColor: palette.panel, borderBottomWidth: 3,
     borderBottomColor: '#567298'},
+  tabletTile: {width: 'auto', flexBasis: 230, flexGrow: 1, maxWidth: 270},
+  deviceActions: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end'},
+  deviceEditor: {paddingHorizontal: 8},
+  renameInput: {backgroundColor: palette.base, color: palette.text, borderRadius: 6,
+    fontSize: 16, minHeight: 48, paddingHorizontal: 10},
   preview: {height: 140, alignItems: 'center', justifyContent: 'center',
     backgroundColor: '#28313A'},
   deviceIcon: {width: 60, height: 60},

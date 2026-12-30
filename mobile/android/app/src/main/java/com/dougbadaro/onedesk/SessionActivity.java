@@ -69,11 +69,12 @@ public final class SessionActivity extends Activity {
         videoProfile = Math.max(0, Math.min(3,
                 getPreferences(MODE_PRIVATE).getInt("native_video_profile", 3)));
         savedPc = new SavedPc(this);
-        boolean saved = getIntent().getBooleanExtra("saved", false);
-        String invite = saved ? savedPc.load() : getIntent().getStringExtra("invite");
+        String computer = getIntent().getStringExtra("computer");
+        boolean saved = computer != null;
+        String invite = saved ? savedPc.load(computer) : getIntent().getStringExtra("invite");
         getIntent().removeExtra("invite");
         if (invite == null) {
-            complete("Cole o convite completo do OneDesk.");
+            complete(saved ? "Não foi possível abrir o convite salvo." : "Cole o convite completo do OneDesk.");
             return;
         }
 
@@ -266,7 +267,7 @@ public final class SessionActivity extends Activity {
         if (viewOnly) return "Só visualização";
         if (controlStatus == 2) return "Mouse ativo · atualize o PC para digitar";
         return controlStatus > 0 ? "Controle ativo" :
-                controlStatus < 0 ? "Controle indisponível" : "Preparando controle…";
+                controlStatus < 0 ? "Reconectando o controle…" : "Preparando controle…";
     }
 
     private void showLatencyDetails() {
@@ -432,10 +433,9 @@ public final class SessionActivity extends Activity {
                 }
                 nativeProfile(handle, videoProfile + 1);
                 nativeReceive(handle, this, isReporting());
-                if (!saved) {
-                    synchronized (this) {
-                        if (!cancelled) savedPc.save(text);
-                    }
+                if (!cancelled && !savedPc.save(text)) {
+                    runOnUiThread(() -> Toast.makeText(SessionActivity.this,
+                                "Não foi possível salvar este computador.", Toast.LENGTH_SHORT).show());
                 }
                 while (!cancelled) nativeReceive(handle, this, isReporting());
             } catch (IOException | RuntimeException error) {

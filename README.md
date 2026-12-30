@@ -70,6 +70,8 @@ Use `127.0.0.1` nos dois comandos para testar conexão e interface em um único 
 
 Atualize Windows e Android e reconecte. O controle do PC é ativado ao conectar. No Android, deslize um dedo para mover o cursor e toque para clicar na posição atual dele. Mantenha o toque para usar o botão direito, toque duas vezes mantendo o segundo toque para arrastar e deslize com dois dedos para rolar. Abra o botão na lateral da sessão para usar o **Teclado remoto** ou voltar a **Só visualizar**.
 
+No Android, cada PC é salvo após receber o primeiro quadro. Em **Computadores recentes**, toque no cartão para reconectar ou use **Renomear** e **Remover** no computador escolhido.
+
 O Android solicita **Nativo sem perdas** por padrão. No menu lateral, abra **Qualidade e tamanho da imagem** para escolher o perfil ou alternar o zoom **1:1**. No modo **Só visualizar**, arraste a imagem em 1:1 para ver outras partes da tela. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG.
 
 No Android, abra **Modo teste → Iniciar teste**, use a sessão por até 60 segundos e volte a **Modo teste → Salvar CSV**. No Windows, conecte pelo convite e pressione **F8** na janela que recebe a imagem. Outro **F8** encerra a coleta antes dos 60 segundos. O CSV é salvo automaticamente e **F9** abre a pasta de relatórios.
