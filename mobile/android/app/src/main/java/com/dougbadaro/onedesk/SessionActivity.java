@@ -130,6 +130,7 @@ public final class SessionActivity extends Activity {
         screen = new ScreenView(this);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        viewport.addView(screen.cursorOverlay(), new FrameLayout.LayoutParams(-1, -1));
         FrameLayout.LayoutParams menuPosition = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.END | Gravity.CENTER_VERTICAL);
         viewport.addView(end, menuPosition);
@@ -204,6 +205,7 @@ public final class SessionActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (screen != null) screen.cancelPointerGesture();
         nativeRelease(handle());
         super.onPause();
     }
