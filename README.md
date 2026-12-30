@@ -72,6 +72,8 @@ Atualize Windows e Android e reconecte. O controle do PC é ativado ao conectar.
 
 Com Windows e Android na versão 0.5.24 ou posterior, textos copiados no PC durante a sessão chegam à área de transferência do Android. Para copiar pelo tablet sem teclado físico, selecione o texto no PC e abra **Menu da sessão → Copiar seleção do PC**.
 
+Com Windows e Android na versão 0.5.25 ou posterior, você também pode copiar texto no tablet e colar no PC. Volte ao OneDesk em até 90 segundos após trocar de aplicativo para continuar a sessão. No PC remoto, use **Ctrl+V** ou abra **Menu da sessão → Colar do tablet no PC**.
+
 No Android, cada PC é salvo após receber o primeiro quadro. Em **Computadores recentes**, toque no cartão para reconectar ou use **Renomear** e **Remover** no computador escolhido.
 
 O Android solicita **Nativo sem perdas** por padrão. No menu lateral, abra **Qualidade e tamanho da imagem** para escolher o perfil ou alternar o zoom **1:1**. No modo **Só visualizar**, arraste a imagem em 1:1 para ver outras partes da tela. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG.

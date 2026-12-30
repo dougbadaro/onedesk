@@ -3,12 +3,15 @@ package com.dougbadaro.onedesk;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.net.Uri;
@@ -49,6 +52,10 @@ public final class SessionActivity extends Activity {
     private static native void nativeText(long handle, String value);
     private static native void nativeRelease(long handle);
     private static native String nativeTakeClipboard(long handle);
+    private static native boolean nativeCanSendClipboard(long handle);
+    private static native boolean nativeSendClipboard(long handle, String value, boolean paste);
+    private static final String RECEIVED_CLIP = "com.dougbadaro.onedesk.received_clip";
+    private static final long BACKGROUND_TIMEOUT_MS = 90_000;
 
     private TextView sessionStatus;
     private TextView latency;
@@ -66,6 +73,9 @@ public final class SessionActivity extends Activity {
     private RemoteKeyboard keyboard;
     private Button keyboardButton;
     private boolean keyboardShown, inForeground;
+    private long clipboardSeen = System.currentTimeMillis();
+    private boolean pasteRequested;
+    private final Handler sessionHandler = new Handler(Looper.getMainLooper());
     private int controlStatus;
     private boolean viewOnly;
     private boolean touchEnabled;
@@ -150,7 +160,6 @@ public final class SessionActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         viewer = new Viewer(invite, saved);
         new Thread(viewer, "onedesk-viewer").start();
-        latency.postDelayed(refreshLatency, 500);
     }
 
     private Button sessionButton(String symbol, String description) {
@@ -181,13 +190,37 @@ public final class SessionActivity extends Activity {
     }
 
     private void syncClipboard(long active) {
-        String text = nativeTakeClipboard(active);
-        if (!inForeground || text == null) return;
+        if (!inForeground || !hasWindowFocus() || active == 0) return;
         ClipboardManager manager = getSystemService(ClipboardManager.class);
         if (manager == null) return;
+        if (touchEnabled && nativeCanSendClipboard(active)) {
+            ClipDescription description = manager.getPrimaryClipDescription();
+            if (pasteRequested || (description != null && description.getTimestamp() > clipboardSeen)) {
+                boolean paste = pasteRequested;
+                pasteRequested = false;
+                if (description != null) clipboardSeen = Math.max(clipboardSeen, description.getTimestamp());
+                PersistableBundle extras = description == null ? null : description.getExtras();
+                boolean received = extras != null && extras.getBoolean(RECEIVED_CLIP);
+                if (paste || !received) {
+                    ClipData clip = description != null && description.hasMimeType("text/*")
+                            ? manager.getPrimaryClip() : null;
+                    CharSequence local = clip != null && clip.getItemCount() > 0
+                            ? clip.getItemAt(0).getText() : null;
+                    if (local != null && nativeSendClipboard(active, local.toString(), paste)) {
+                        // A pending remote copy must not replace the latest local copy.
+                        nativeTakeClipboard(active);
+                        return;
+                    }
+                    if (paste) Toast.makeText(this, "Sem texto para colar no PC.", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }
+        String text = nativeTakeClipboard(active);
+        if (text == null) return;
         ClipData copied = ClipData.newPlainText("OneDesk", text);
         PersistableBundle extras = new PersistableBundle();
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        extras.putBoolean(RECEIVED_CLIP, true);
         copied.getDescription().setExtras(extras);
         manager.setPrimaryClip(copied);
     }
@@ -219,6 +252,8 @@ public final class SessionActivity extends Activity {
         popup.getMenu().add(0, 4, 0, "Dados da sessão");
         popup.getMenu().add(0, 5, 0, "Modo teste");
         popup.getMenu().add(0, 7, 0, "Copiar seleção do PC").setEnabled(touchEnabled);
+        popup.getMenu().add(0, 8, 0, "Colar do tablet no PC")
+                .setEnabled(touchEnabled && nativeCanSendClipboard(handle()));
         popup.getMenu().add(0, 6, 0, "Encerrar sessão");
         popup.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -230,6 +265,10 @@ public final class SessionActivity extends Activity {
                 case 3: chooseProfile(); return true;
                 case 4: showLatencyDetails(); return true;
                 case 5: diagnosticOptions(); return true;
+                case 8:
+                    pasteRequested = true;
+                    anchor.post(() -> syncClipboard(handle()));
+                    return true;
                 case 7:
                     long active = handle();
                     nativeKey(active, 29, false, true);
@@ -252,6 +291,10 @@ public final class SessionActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (touchEnabled && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.isCtrlPressed() && event.getKeyCode() == KeyEvent.KEYCODE_V) {
+            syncClipboard(handle());
+        }
         if (touchEnabled && keyboard != null && keyboard.forward(event)) return true;
         return super.dispatchKeyEvent(event);
     }
@@ -266,6 +309,13 @@ public final class SessionActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         inForeground = true;
+        sessionHandler.removeCallbacks(expireBackgroundSession);
+        if (latency != null && viewer != null) latency.post(refreshLatency);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) syncClipboard(handle());
     }
 
     private int dp(int value) {
@@ -279,19 +329,35 @@ public final class SessionActivity extends Activity {
 
     @Override
     protected void onStop() {
-        if (exporting) {
-            super.onStop();
-            return;
-        }
         if (latency != null) latency.removeCallbacks(refreshLatency);
+        if (isFinishing()) stopViewer();
+        else if (!exporting && viewer != null) {
+            sessionHandler.postDelayed(expireBackgroundSession, BACKGROUND_TIMEOUT_MS);
+        }
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        sessionHandler.removeCallbacks(expireBackgroundSession);
+        if (latency != null) latency.removeCallbacks(refreshLatency);
+        stopViewer();
+        super.onDestroy();
+    }
+
+    private final Runnable expireBackgroundSession = () -> {
+        if (!inForeground && !exporting && viewer != null) {
+            stopViewer();
+            complete("A sessão foi encerrada enquanto o OneDesk estava em segundo plano.");
+        }
+    };
+
+    private void stopViewer() {
         Viewer previous = viewer;
         viewer = null;
         if (previous != null) {
             previous.cancel();
             screen.clear();
-            if (!isFinishing()) complete(null);
         }
-        super.onStop();
     }
 
     private final Runnable refreshLatency = new Runnable() {

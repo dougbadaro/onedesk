@@ -1,3 +1,4 @@
+pub const CLIPBOARD_UPLOAD_GREETING: &[u8; 8] = b"ODCTRL06";
 pub const CLIPBOARD_GREETING: &[u8; 8] = b"ODCTRL05";
 pub const TEXT_GREETING: &[u8; 8] = b"ODCTRL04";
 pub const GREETING: &[u8; 8] = b"ODCTRL03";
@@ -20,6 +21,28 @@ pub fn clipboard_length(header: [u8; RESPONSE]) -> Option<usize> {
         && header[8] == CLIPBOARD_RESPONSE
         && (1..=MAX_CLIPBOARD).contains(&length))
     .then_some(length)
+}
+
+pub fn clipboard_upload(grant: [u8; 8], length: usize, paste: bool) -> [u8; PACKET] {
+    let mut packet = [0; PACKET];
+    packet[..8].copy_from_slice(&grant);
+    packet[12] = 6;
+    packet[13..17].copy_from_slice(&(length as u32).to_be_bytes());
+    packet[17] = paste.into();
+    packet
+}
+
+pub fn clipboard_upload_details(packet: [u8; PACKET], grant: [u8; 8]) -> Option<(usize, bool)> {
+    if packet[..8] != grant || packet[8..12] != [0; 4] {
+        return None;
+    }
+    let [6, a, b, c, d, paste @ 0..=1, 0, 0, 0, 0] = packet[12..] else {
+        return None;
+    };
+    let length = u32::from_be_bytes([a, b, c, d]) as usize;
+    (1..=MAX_CLIPBOARD)
+        .contains(&length)
+        .then_some((length, paste == 1))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +174,19 @@ mod tests {
         assert_eq!(clipboard_length(clipboard_header(0)), None);
         assert_eq!(clipboard_length(clipboard_header(MAX_CLIPBOARD + 1)), None);
         assert_eq!(clipboard_length(reply(0, 80, true)), None);
+    }
+
+    #[test]
+    fn clipboard_upload_requires_the_current_grant_and_a_bounded_body() {
+        let grant = [23; 8];
+        let paste = clipboard_upload(grant, 100, true);
+        assert_eq!(clipboard_upload_details(paste, grant), Some((100, true)));
+        assert_eq!(clipboard_upload_details(paste, [24; 8]), None);
+        assert_eq!(
+            clipboard_upload_details(clipboard_upload(grant, MAX_CLIPBOARD + 1, false), grant),
+            None
+        );
+        assert!(Event::decode(paste, grant).is_none());
     }
 
     #[test]

@@ -9,8 +9,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN,
 
 use super::control_clipboard::Clipboard;
 use super::control_wire::{
-    CLIPBOARD_GREETING, Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE,
-    TEXT_GREETING, clipboard_header, reply,
+    CLIPBOARD_GREETING, CLIPBOARD_UPLOAD_GREETING, Event, GREETING, LEGACY_GREETING, PACKET,
+    PREVIOUS_GREETING, RESPONSE, TEXT_GREETING, clipboard_header, clipboard_upload_details, reply,
 };
 use super::probe::HostProbe;
 
@@ -52,6 +52,7 @@ fn run(
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
     if ![
         CLIPBOARD_GREETING,
+        CLIPBOARD_UPLOAD_GREETING,
         TEXT_GREETING,
         GREETING,
         PREVIOUS_GREETING,
@@ -66,7 +67,8 @@ fn run(
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
-    let clipboard = (&greeting == CLIPBOARD_GREETING).then(Clipboard::start);
+    let upload = &greeting == CLIPBOARD_UPLOAD_GREETING;
+    let clipboard = (upload || &greeting == CLIPBOARD_GREETING).then(Clipboard::start);
     stream.write_packet(&grant)?;
     println!("Controle remoto ativo.");
     let result = input_loop(
@@ -76,6 +78,7 @@ fn run(
         (&greeting == GREETING).then_some(probes),
         &greeting == TEXT_GREETING || clipboard.is_some(),
         clipboard,
+        upload,
     );
     println!("Controle remoto encerrado.");
     result
@@ -88,10 +91,29 @@ fn input_loop(
     probes: Option<&HostProbe>,
     text: bool,
     mut clipboard: Option<Clipboard>,
+    upload: bool,
 ) -> io::Result<()> {
     loop {
         let mut packet = [0; PACKET];
         stream.read_packet(&mut packet, Duration::from_secs(3))?;
+        if upload
+            && let Some(clipboard) = &mut clipboard
+            && let Some((size, paste)) = clipboard_upload_details(packet, grant)
+        {
+            let mut bytes = vec![0; size];
+            stream.read_packet(&mut bytes, Duration::from_secs(3))?;
+            let state = permission.lock().unwrap();
+            if !state.allows_control() {
+                return Ok(());
+            }
+            if let Ok(text) = String::from_utf8(bytes)
+                && clipboard.set_text(&text)
+                && paste
+            {
+                state.held.paste();
+            }
+            continue;
+        }
         let received = Instant::now();
         let flag = if probes.is_some() {
             std::mem::take(&mut packet[PACKET - 1])
@@ -149,6 +171,20 @@ struct Held {
 }
 
 impl Held {
+    fn paste(&self) {
+        let letter = [key(47, false, true), key(47, false, false)];
+        if self.keys.iter().any(|(scan, _)| *scan == 29) {
+            send(&letter);
+        } else {
+            send(&[
+                key(29, false, true),
+                letter[0],
+                letter[1],
+                key(29, false, false),
+            ]);
+        }
+    }
+
     fn apply(&mut self, event: Event) -> bool {
         match event {
             Event::Text(character) => {

@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use onedesk::control_wire::{
-    CLIPBOARD_GREETING, CLIPBOARD_RESPONSE, Event, GREETING, RESPONSE, TEXT_GREETING,
-    clipboard_length,
+    CLIPBOARD_GREETING, CLIPBOARD_RESPONSE, CLIPBOARD_UPLOAD_GREETING, Event, GREETING,
+    MAX_CLIPBOARD, RESPONSE, TEXT_GREETING, clipboard_length, clipboard_upload,
 };
 use onedesk::internet::ControlStream;
 
@@ -30,33 +30,54 @@ struct Shared {
 
 #[derive(Default)]
 struct InputQueue {
-    events: VecDeque<Event>,
+    events: VecDeque<Command>,
     interrupted: bool,
+    clipboard_upload: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Input(Event),
+    Clipboard { text: String, paste: bool },
+}
+
+impl Command {
+    fn is_motion(&self) -> bool {
+        matches!(self, Self::Input(event) if event.is_motion())
+    }
+
+    fn is_clipboard_update(&self) -> bool {
+        matches!(self, Self::Clipboard { paste: false, .. })
+    }
 }
 
 impl InputQueue {
-    fn push(&mut self, event: Event) {
+    fn push(&mut self, event: Command) -> bool {
         if self.interrupted {
-            return;
+            return false;
         }
-        if event.is_motion() && self.events.back().is_some_and(|last| last.is_motion()) {
+        if self.events.back().is_some_and(|last| {
+            (event.is_motion() && last.is_motion())
+                || (event.is_clipboard_update() && last.is_clipboard_update())
+        }) {
             *self.events.back_mut().unwrap() = event;
-            return;
+            return true;
         }
         if self.events.len() == QUEUE_LIMIT {
             if event.is_motion() {
-                return;
+                return false;
             }
-            if let Some(index) = self.events.iter().position(|queued| queued.is_motion()) {
+            if let Some(index) = self.events.iter().position(Command::is_motion) {
                 self.events.remove(index);
             } else {
                 // Reset both ends rather than leave a button or key held.
                 self.events.clear();
                 self.interrupted = true;
-                return;
+                return false;
             }
         }
         self.events.push_back(event);
+        true
     }
 }
 
@@ -76,13 +97,30 @@ impl Control {
         self.0.clipboard.lock().unwrap().take()
     }
 
+    pub fn can_send_clipboard(&self) -> bool {
+        self.0.queue.lock().unwrap().clipboard_upload && self.status() == 1
+    }
+
+    pub fn send_clipboard(&self, text: String, paste: bool) -> bool {
+        if !(1..=MAX_CLIPBOARD).contains(&text.len()) || text.contains('\0') {
+            return false;
+        }
+        let mut queue = self.0.queue.lock().unwrap();
+        if !queue.clipboard_upload || self.status() != 1 {
+            return false;
+        }
+        let queued = queue.push(Command::Clipboard { text, paste });
+        self.0.wake.notify_one();
+        queued
+    }
+
     pub fn send(&self, event: Event) {
         let mut queue = self.0.queue.lock().unwrap();
         let status = self.status();
         if status <= 0 || (matches!(event, Event::Text(_)) && status != 1) {
             return;
         }
-        queue.push(event);
+        queue.push(Command::Input(event));
         self.0.wake.notify_one();
     }
 }
@@ -105,21 +143,36 @@ fn reconnect(shared: &Arc<Shared>, open: &impl Fn() -> io::Result<ControlStream>
     };
     let mut failures = 0u32;
     while !shared.stopped.load(Ordering::Acquire) {
-        let channel = [(CLIPBOARD_GREETING, 1), (TEXT_GREETING, 1), (GREETING, 2)]
-            .into_iter()
-            .take_while(|_| !shared.stopped.load(Ordering::Acquire))
-            .find_map(|(greeting, mode)| {
-                handshake(greeting)
-                    .ok()
-                    .map(|(stream, grant)| (stream, grant, mode, greeting == CLIPBOARD_GREETING))
-            });
-        if let Some((stream, grant, mode, clipboard)) = channel {
+        let channel = [
+            (CLIPBOARD_UPLOAD_GREETING, 1),
+            (CLIPBOARD_GREETING, 1),
+            (TEXT_GREETING, 1),
+            (GREETING, 2),
+        ]
+        .into_iter()
+        .take_while(|_| !shared.stopped.load(Ordering::Acquire))
+        .find_map(|(greeting, mode)| {
+            handshake(greeting)
+                .ok()
+                .map(|(stream, grant)| (stream, grant, mode, greeting))
+        });
+        if let Some((stream, grant, mode, greeting)) = channel {
             if shared.stopped.load(Ordering::Acquire) {
                 break;
             }
             failures = 0;
-            shared.status.store(mode, Ordering::Release);
-            send_events(shared, stream, grant, clipboard);
+            let upload = greeting == CLIPBOARD_UPLOAD_GREETING;
+            {
+                let mut queue = shared.queue.lock().unwrap();
+                queue.clipboard_upload = upload;
+                shared.status.store(mode, Ordering::Release);
+            }
+            send_events(
+                shared,
+                stream,
+                grant,
+                upload || greeting == CLIPBOARD_GREETING,
+            );
         } else {
             failures = failures.saturating_add(1);
         }
@@ -190,9 +243,16 @@ fn send_events(shared: &Arc<Shared>, stream: ControlStream, grant: [u8; 8], clip
             }
             queue.events.pop_front()
         };
-        if let Some(event) = event
-            && writer.write_packet(&event.encode(grant, 0)).is_err()
-        {
+        let result = match event {
+            Some(Command::Input(event)) => writer.write_packet(&event.encode(grant, 0)),
+            Some(Command::Clipboard { text, paste }) => {
+                let mut packet = clipboard_upload(grant, text.len(), paste).to_vec();
+                packet.extend_from_slice(text.as_bytes());
+                writer.write_packet(&packet)
+            }
+            None => Ok(()),
+        };
+        if result.is_err() {
             break;
         }
         if pulse.elapsed() >= PULSE {
@@ -210,7 +270,7 @@ fn send_events(shared: &Arc<Shared>, stream: ControlStream, grant: [u8; 8], clip
 #[cfg(test)]
 mod tests {
     use super::*;
-    use onedesk::control_wire::{PACKET, clipboard_header, reply};
+    use onedesk::control_wire::{PACKET, clipboard_header, clipboard_upload_details, reply};
     use onedesk::internet::Internet;
     use onedesk::session::CODE_LEN;
     use std::sync::mpsc;
@@ -229,13 +289,13 @@ mod tests {
     fn coalesces_a_swipe_without_dropping_clicks_or_drag_transitions() {
         let mut queue = InputQueue::default();
         for x in 0..1000 {
-            queue.push(point(x, 0, false));
+            queue.push(Command::Input(point(x, 0, false)));
         }
-        queue.push(point(1000, 1, true));
+        queue.push(Command::Input(point(1000, 1, true)));
         for x in 1001..2000 {
-            queue.push(point(x, 0, false));
+            queue.push(Command::Input(point(x, 0, false)));
         }
-        queue.push(point(2000, 1, false));
+        queue.push(Command::Input(point(2000, 1, false)));
         assert_eq!(
             queue.events.into_iter().collect::<Vec<_>>(),
             [
@@ -244,6 +304,7 @@ mod tests {
                 point(1999, 0, false),
                 point(2000, 1, false)
             ]
+            .map(Command::Input)
         );
         assert!(!queue.interrupted);
     }
@@ -255,6 +316,7 @@ mod tests {
         let code = [42; CODE_LEN];
         let invite = host.invite_with_direct(&code).unwrap().parse().unwrap();
         let (observed, actions) = mpsc::channel();
+        let (uploads, copied_from_tablet) = mpsc::channel();
         let server = thread::spawn(move || {
             let video = host.accept(&code).unwrap();
             for number in 1..=2 {
@@ -263,7 +325,7 @@ mod tests {
                 input
                     .read_packet(&mut greeting, Duration::from_secs(4))
                     .unwrap();
-                assert_eq!(&greeting, CLIPBOARD_GREETING);
+                assert_eq!(&greeting, CLIPBOARD_UPLOAD_GREETING);
                 let grant = [number; 8];
                 input.write_packet(&grant).unwrap();
                 if number == 1 {
@@ -277,6 +339,16 @@ mod tests {
                     input
                         .read_packet(&mut packet, Duration::from_secs(9))
                         .unwrap();
+                    if let Some((size, paste)) = clipboard_upload_details(packet, grant) {
+                        let mut body = vec![0; size];
+                        input
+                            .read_packet(&mut body, Duration::from_secs(2))
+                            .unwrap();
+                        uploads
+                            .send((String::from_utf8(body).unwrap(), paste))
+                            .unwrap();
+                        continue;
+                    }
                     let (_, event) = Event::decode(packet, grant).unwrap();
                     if matches!(event, Event::Pulse) {
                         input.write_packet(&reply(0, 0, true)).unwrap();
@@ -306,6 +378,22 @@ mod tests {
         };
         assert_eq!(copied, "Seleção do PC\nà bientôt");
         assert_eq!(control.take_clipboard(), None);
+        assert!(control.can_send_clipboard());
+        let selection = "Texto do tablet com ação 📋".to_owned();
+        assert!(control.send_clipboard(selection.clone(), false));
+        assert!(control.send_clipboard(selection.clone(), true));
+        assert_eq!(
+            copied_from_tablet
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            (selection.clone(), false)
+        );
+        assert_eq!(
+            copied_from_tablet
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            (selection, true)
+        );
         for event in [
             Event::Point {
                 x: 32000,

@@ -96,6 +96,40 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeTakeCli
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeCanSendClipboard(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    SESSIONS
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .is_some_and(|session| session.control.can_send_clipboard())
+        .into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeSendClipboard(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    text: JString<'_>,
+    paste: jboolean,
+) -> jboolean {
+    let Ok(text) = env.get_string(&text) else {
+        return 0;
+    };
+    let text: String = text.into();
+    SESSIONS
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .is_some_and(|session| session.control.send_clipboard(text, paste != 0))
+        .into()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativePoint(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
