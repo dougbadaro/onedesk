@@ -36,6 +36,13 @@ impl ViewerWindow {
         }
     }
 
+    pub(super) fn enlarge(&self) -> Rc<Cell<bool>> {
+        match self {
+            Self::Standalone(_) => Rc::new(Cell::new(true)),
+            Self::Embedded(window) => window.enlarge.clone(),
+        }
+    }
+
     pub(super) fn is_open(&self) -> bool {
         match self {
             Self::Standalone(window) => window.is_open(),
@@ -98,6 +105,7 @@ pub(super) struct Embedded {
     handler: nwg::RawEventHandler,
     frame: Rc<RefCell<Option<Rc<ReceivedFrame>>>>,
     keys: Rc<Cell<u8>>,
+    enlarge: Rc<Cell<bool>>,
     size: (i32, i32),
 }
 
@@ -126,6 +134,8 @@ impl Embedded {
         let frame = Rc::new(RefCell::new(None::<Rc<ReceivedFrame>>));
         let pressed = keys.clone();
         let pixels = frame.clone();
+        let enlarge = Rc::new(Cell::new(false));
+        let scaling = enlarge.clone();
         let handle = nwg::ControlHandle::Hwnd(hwnd.cast());
         let handler =
             match nwg::bind_raw_event_handler(&handle, 0x10001, move |hwnd, message, w, l| {
@@ -139,10 +149,26 @@ impl Embedded {
                             dc,
                             pixels.borrow().as_deref().map(|packet| &packet.frame),
                             true,
+                            scaling.get(),
                         );
                         unsafe {
                             EndPaint(hwnd, &paint);
                         }
+                        Some(0)
+                    }
+                    WM_PRINTCLIENT => {
+                        draw(
+                            hwnd,
+                            w as HDC,
+                            pixels.borrow().as_deref().map(|packet| &packet.frame),
+                            true,
+                            scaling.get(),
+                        );
+                        Some(0)
+                    }
+                    super::RESIZE_REMOTE_IMAGE => {
+                        scaling.set(w != 0);
+                        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
                         Some(0)
                     }
                     WM_ERASEBKGND => Some(1),
@@ -181,6 +207,7 @@ impl Embedded {
             handler,
             frame,
             keys,
+            enlarge,
             size: (0, 0),
         };
         window.update(None);
@@ -216,7 +243,13 @@ impl Embedded {
             *self.frame.borrow_mut() = Some(frame.clone());
             if unsafe { IsWindowVisible(self.hwnd) } != 0 {
                 let dc = unsafe { GetDC(self.hwnd) };
-                draw(self.hwnd, dc, Some(&frame.frame), resized || different_size);
+                draw(
+                    self.hwnd,
+                    dc,
+                    Some(&frame.frame),
+                    resized || different_size,
+                    self.enlarge.get(),
+                );
                 unsafe {
                     ReleaseDC(self.hwnd, dc);
                 }
@@ -244,7 +277,7 @@ impl Drop for Embedded {
     }
 }
 
-fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool) {
+fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool, enlarge: bool) {
     if dc.is_null() {
         return;
     }
@@ -254,11 +287,29 @@ fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool) {
     }
     if clear || frame.is_none() {
         unsafe {
-            FillRect(dc, &rect, GetStockObject(BLACK_BRUSH).cast());
+            let brush = GetStockObject(DC_BRUSH).cast();
+            SetDCBrushColor(dc, 0x001b1b1b);
+            FillRect(dc, &rect, brush);
         }
     }
     let Some(frame) = frame else { return };
-    let (x, y, width, height) = fit(rect.right, rect.bottom, frame.width, frame.height);
+    let (x, y, width, height) = fit(
+        (rect.right, rect.bottom),
+        (frame.width, frame.height),
+        enlarge,
+    );
+    if clear {
+        let edge = RECT {
+            left: x - 1,
+            top: y - 1,
+            right: x + width + 1,
+            bottom: y + height + 1,
+        };
+        unsafe {
+            SetDCBrushColor(dc, 0x00848484);
+            FrameRect(dc, &edge, GetStockObject(DC_BRUSH).cast());
+        }
+    }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -291,16 +342,17 @@ fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool) {
 }
 
 pub(super) fn fit(
-    client_width: i32,
-    client_height: i32,
-    width: usize,
-    height: usize,
+    (client_width, client_height): (i32, i32),
+    (width, height): (usize, usize),
+    enlarge: bool,
 ) -> (i32, i32, i32, i32) {
     if width == 0 || height == 0 || client_width <= 0 || client_height <= 0 {
         return (0, 0, 0, 0);
     }
-    let scale =
-        (f64::from(client_width) / width as f64).min(f64::from(client_height) / height as f64);
+    let limit = if enlarge { f64::INFINITY } else { 1.0 };
+    let scale = limit
+        .min(f64::from(client_width) / width as f64)
+        .min(f64::from(client_height) / height as f64);
     let width = (width as f64 * scale) as i32;
     let height = (height as f64 * scale) as i32;
     (

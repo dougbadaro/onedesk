@@ -24,6 +24,9 @@ mod video_feedback;
 mod viewer_window;
 use video_feedback::{Acknowledged, Feedback, SentFrame};
 
+pub(crate) const RESIZE_REMOTE_IMAGE: u32 =
+    windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x45;
+
 const USAGE: &str = "Uso: onedesk host-online\n     onedesk view-online\n     onedesk host <IP-local:porta> <certificado.der>\n     onedesk view <IP-do-host:porta> <certificado.der>";
 const DEFAULT_PORT: u16 = 47777;
 const ADDRESS_ERROR: &str =
@@ -531,7 +534,9 @@ fn display(
     let mut control = network
         .as_ref()
         .and_then(|state| state.control.as_ref())
-        .and_then(|open| control_view::Viewer::new(window.handle(), Arc::clone(open)).ok());
+        .and_then(|open| {
+            control_view::Viewer::new(window.handle(), Arc::clone(open), window.enlarge()).ok()
+        });
     window.update(Some(&displayed))?;
     protocol::write_ack(&mut stream, displayed.frame.sequence)?;
     println!("Tela conectada.");

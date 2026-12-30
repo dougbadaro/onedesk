@@ -38,6 +38,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::layout::{Layout, MIN_SIZE, Slot};
+use super::menu;
+use windows_sys::Win32::UI::Controls::{MEASUREITEMSTRUCT, ODT_MENU};
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_MEASUREITEM;
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -54,9 +57,18 @@ const PRIMARY: COLORREF = rgb(235, 53, 47);
 const ACCENT: COLORREF = rgb(240, 69, 63);
 const TINT: COLORREF = rgb(52, 52, 52);
 
+pub(super) fn menu_color(system: i32, color: COLORREF) -> COLORREF {
+    if high_contrast() {
+        unsafe { GetSysColor(system) }
+    } else {
+        color
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum LabelTone {
     ToolbarText,
+    ConnectionText,
     LocalText,
     LocalMuted,
     Text,
@@ -193,6 +205,10 @@ impl Theme {
                     WM_DRAWITEM if l != 0 => {
                         // Windows supplies this structure for the duration of WM_DRAWITEM.
                         let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
+                        if item.CtlType == ODT_MENU {
+                            menu::draw(hwnd, item);
+                            return Some(1);
+                        }
                         let (_, tone) = self.buttons.iter().find(|(id, _)| *id == item.hwndItem)?;
                         let slot = self
                             .controls
@@ -201,15 +217,31 @@ impl Theme {
                             .map(|(_, slot)| *slot);
                         let (tone, surface) = match slot {
                             Some(Slot::HomeTab) => {
-                                (ButtonTone::Tab(!self.session_page.get()), TOOLBAR)
+                                if self.session_page.get() {
+                                    (ButtonTone::Quiet, TOOLBAR)
+                                } else {
+                                    (ButtonTone::Tab(true), TOOLBAR)
+                                }
                             }
                             Some(Slot::SessionTab) => {
                                 (ButtonTone::Tab(self.session_page.get()), TOOLBAR)
                             }
-                            Some(Slot::Minimize | Slot::Maximize | Slot::Close | Slot::Stop) => {
-                                (*tone, TOOLBAR)
-                            }
+                            Some(
+                                Slot::Minimize
+                                | Slot::Maximize
+                                | Slot::Close
+                                | Slot::Stop
+                                | Slot::NewTab,
+                            ) => (*tone, TOOLBAR),
                             Some(Slot::Updates | Slot::Paste | Slot::Connect) => (*tone, FIELD),
+                            Some(
+                                Slot::SessionFavorite
+                                | Slot::SessionScale
+                                | Slot::SessionTest
+                                | Slot::SessionControl
+                                | Slot::SessionFolder
+                                | Slot::StopViewing,
+                            ) => (*tone, FIELD),
                             Some(Slot::Copy) => (ButtonTone::Outline, BACKGROUND),
                             Some(Slot::Recent | Slot::Favorites) => (
                                 ButtonTone::LibraryTab(
@@ -218,9 +250,13 @@ impl Theme {
                                 ),
                                 BACKGROUND,
                             ),
-                            Some(Slot::Grid | Slot::Rows | Slot::Revoke | Slot::Control) => {
-                                (*tone, BACKGROUND)
-                            }
+                            Some(
+                                Slot::Grid
+                                | Slot::Rows
+                                | Slot::Revoke
+                                | Slot::LocalInfo
+                                | Slot::Control,
+                            ) => (*tone, BACKGROUND),
                             _ => (*tone, PANEL),
                         };
                         let symbol = match slot {
@@ -233,9 +269,28 @@ impl Theme {
                             Some(Slot::Updates) => Some("☰"),
                             Some(Slot::Grid) => Some("▦"),
                             Some(Slot::Rows) => Some("≡"),
+                            Some(Slot::HomeTab) if self.session_page.get() => Some("▣+"),
+                            Some(Slot::NewTab) => Some("▣+"),
+                            Some(Slot::SessionFavorite) => Some("☆"),
+                            Some(Slot::SessionScale) => Some("▣"),
+                            Some(Slot::SessionTest) => Some("◷"),
+                            Some(Slot::SessionControl) => Some("⌨"),
+                            Some(Slot::SessionFolder) => Some("▤"),
+                            Some(Slot::StopViewing) => Some("×"),
+                            Some(Slot::Revoke) => Some("▣"),
+                            Some(Slot::LocalInfo) => Some("ⓘ"),
+                            Some(Slot::Copy) => Some("↪ Convidar"),
                             _ => None,
                         };
-                        draw_button(item, tone, surface, symbol);
+                        draw_button(item, tone, surface, symbol, slot);
+                        Some(1)
+                    }
+                    WM_MEASUREITEM if l != 0 => {
+                        let item = unsafe { &mut *(l as *mut MEASUREITEMSTRUCT) };
+                        if item.CtlType != ODT_MENU {
+                            return None;
+                        }
+                        menu::measure(hwnd, item);
                         Some(1)
                     }
                     WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
@@ -296,7 +351,7 @@ impl Theme {
                 if matches!(slot, Slot::Brand) || unsafe { IsWindowVisible(*child) } == 0 {
                     return false;
                 }
-                let rect = metrics.rect(*slot);
+                let rect = metrics.rect(self.position(*slot));
                 (rect.left..rect.right).contains(&cursor.x)
                     && (rect.top..rect.bottom).contains(&cursor.y)
             })
@@ -314,7 +369,7 @@ impl Theme {
             if positions.is_null() {
                 return;
             }
-            let rect = metrics.rect(slot);
+            let rect = metrics.rect(self.position(slot));
             positions = unsafe {
                 DeferWindowPos(
                     positions,
@@ -339,6 +394,14 @@ impl Theme {
                 }
                 InvalidateRect(hwnd, std::ptr::null(), 1);
             }
+        }
+    }
+
+    fn position(&self, slot: Slot) -> Slot {
+        match slot {
+            Slot::HomeTab if self.session_page.get() => Slot::NewTab,
+            Slot::SessionTab if self.session_page.get() => Slot::HomeTab,
+            _ => slot,
         }
     }
 
@@ -368,7 +431,11 @@ impl Theme {
                     FillRect(dc, &rule, Brush::new(rgb(114, 114, 114)).handle);
                 }
             }
-            rounded_surface(dc, &metrics.rect(Slot::NameShell), 3, FIELD, BORDER);
+            if self.controls.iter().any(|(child, slot)| {
+                matches!(slot, Slot::Name) && unsafe { IsWindowVisible(*child) } != 0
+            }) {
+                rounded_surface(dc, &metrics.rect(Slot::NameShell), 3, FIELD, BORDER);
+            }
         }
         let mut mark = metrics.rect(Slot::Mark);
         mark.bottom -= metrics.pixels(4);
@@ -389,6 +456,23 @@ impl Theme {
             green,
             green,
         );
+        let mut dot = metrics.rect(Slot::StatusDot);
+        dot.top -= metrics.pixels(1);
+        unsafe {
+            let saved = SaveDC(dc);
+            if saved != 0 {
+                SetBkMode(dc, TRANSPARENT as i32);
+                SetTextColor(dc, TEXT);
+                DrawTextW(
+                    dc,
+                    windows_sys::w!("✓"),
+                    1,
+                    &mut dot,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                RestoreDC(dc, saved);
+            }
+        }
     }
 
     fn label_colors(&self, dc: HDC, tone: LabelTone) -> HBRUSH {
@@ -413,6 +497,7 @@ impl Theme {
     fn label_palette(&self, tone: LabelTone) -> (COLORREF, &Brush) {
         match tone {
             LabelTone::ToolbarText => (TEXT, &self.toolbar),
+            LabelTone::ConnectionText => (TEXT, &self.field),
             LabelTone::LocalText => (TEXT, &self.canvas),
             LabelTone::LocalMuted => (MUTED, &self.canvas),
             LabelTone::Text => (TEXT, &self.canvas),
@@ -437,6 +522,13 @@ pub(super) fn flatten_input(input: &nwg::TextInput, placeholder: &str) {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
+        remove_control_border(hwnd);
+        SendMessageW(hwnd, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
+    }
+}
+
+fn remove_control_border(hwnd: HWND) {
+    unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_BORDER as isize));
         let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -454,7 +546,6 @@ pub(super) fn flatten_input(input: &nwg::TextInput, placeholder: &str) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
-        SendMessageW(hwnd, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
     }
 }
 
@@ -470,8 +561,12 @@ pub(super) fn invalidate_control(handle: &nwg::ControlHandle) {
     unsafe { InvalidateRect(handle.hwnd().unwrap().cast(), std::ptr::null(), 1) };
 }
 
+pub(super) fn relayout(window: &nwg::Window) {
+    unsafe { SendMessageW(window.handle.hwnd().unwrap().cast(), WM_SIZE, 0, 0) };
+}
+
 pub(super) fn space_device_tiles(list: &nwg::ListView) {
-    let spacing = (186 << 16) | 260;
+    let spacing = (225 << 16) | 304;
     unsafe {
         SendMessageW(
             list.handle.hwnd().unwrap().cast(),
@@ -492,6 +587,7 @@ pub(super) fn prepare_device_list(handle: &nwg::ControlHandle) {
     unsafe {
         // Use the list's configured colors for its background as well as its text.
         SetWindowTheme(hwnd, no_theme.as_ptr(), no_theme.as_ptr());
+        remove_control_border(hwnd);
         SendMessageW(
             hwnd,
             LVM_SETEXTENDEDLISTVIEWSTYLE,
@@ -637,7 +733,13 @@ pub(super) fn bind_enter(
     })
 }
 
-fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF, symbol: Option<&str>) {
+fn draw_button(
+    item: &DRAWITEMSTRUCT,
+    tone: ButtonTone,
+    surface: COLORREF,
+    symbol: Option<&str>,
+    slot: Option<Slot>,
+) {
     let disabled = item.itemState & ODS_DISABLED != 0;
     let pressed = item.itemState & ODS_SELECTED != 0;
     let focus = item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0;
@@ -678,7 +780,7 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF, symbo
             }
             ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
             ButtonTone::Quiet => (if pressed { TINT } else { surface }, surface, TEXT),
-            ButtonTone::Tab(true) => (TINT, BORDER, TEXT),
+            ButtonTone::Tab(true) => (rgb(24, 24, 24), surface, TEXT),
             ButtonTone::Tab(false) => (if pressed { PANEL } else { surface }, surface, MUTED),
             ButtonTone::LibraryTab(active) => (
                 if pressed { PANEL } else { surface },
@@ -727,13 +829,57 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF, symbo
         SetTextColor(dc, ink);
         SetBkMode(dc, TRANSPARENT as i32);
         let mut rect = item.rcItem;
-        DrawTextW(
-            dc,
-            text.as_ptr(),
-            length,
-            &mut rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        let tab = matches!(slot, Some(Slot::HomeTab | Slot::SessionTab));
+        let leading_icon = tab && symbol.is_none();
+        let icon = match slot {
+            Some(Slot::HomeTab | Slot::NewTab | Slot::SessionTab | Slot::SessionScale) => {
+                Some(ChromeIcon::Monitor)
+            }
+            Some(Slot::Paste) => Some(ChromeIcon::Paste),
+            Some(Slot::Connect) => Some(ChromeIcon::Arrow),
+            Some(Slot::Updates) => Some(ChromeIcon::Menu),
+            Some(Slot::Revoke) => Some(ChromeIcon::Lock),
+            _ => None,
+        };
+        if let Some(icon) = icon {
+            let dpi = GetDpiForWindow(item.hwndItem).max(96) as i32;
+            let center = if leading_icon {
+                rect.left + 20 * dpi / 96
+            } else {
+                (rect.left + rect.right) / 2
+            };
+            icon.draw(
+                dc,
+                center,
+                (rect.top + rect.bottom) / 2,
+                dpi,
+                ink,
+                matches!(slot, Some(Slot::HomeTab | Slot::NewTab)) && !leading_icon,
+            );
+            if leading_icon {
+                rect.left += 37 * dpi / 96;
+            }
+        }
+        let category = matches!(slot, Some(Slot::Recent | Slot::Favorites));
+        if category {
+            rect.left += 3;
+        }
+        if leading_icon || icon.is_none() {
+            DrawTextW(
+                dc,
+                text.as_ptr(),
+                length,
+                &mut rect,
+                (if leading_icon || category {
+                    0
+                } else {
+                    DT_CENTER
+                }) | DT_VCENTER
+                    | DT_SINGLELINE
+                    | DT_NOPREFIX
+                    | windows_sys::Win32::Graphics::Gdi::DT_END_ELLIPSIS,
+            );
+        }
         if focus {
             rect.left += 3;
             rect.top += 3;
@@ -742,6 +888,61 @@ fn draw_button(item: &DRAWITEMSTRUCT, tone: ButtonTone, surface: COLORREF, symbo
             DrawFocusRect(dc, &rect);
         }
         RestoreDC(dc, saved);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChromeIcon {
+    Monitor,
+    Arrow,
+    Paste,
+    Menu,
+    Lock,
+}
+
+impl ChromeIcon {
+    fn draw(self, dc: HDC, x: i32, y: i32, dpi: i32, color: COLORREF, plus: bool) {
+        use windows_sys::Win32::Graphics::Gdi::{LineTo, MoveToEx};
+        let paths: &[&[(i32, i32)]] = match self {
+            Self::Monitor => &[
+                &[(-9, -7), (9, -7), (9, 5), (-9, 5), (-9, -7)],
+                &[(-4, 8), (4, 8)],
+                &[(0, 5), (0, 8)],
+            ],
+            Self::Arrow => &[&[(-8, 0), (7, 0)], &[(1, -6), (7, 0), (1, 6)]],
+            Self::Paste => &[
+                &[(-6, 8), (-6, -8), (1, -8), (6, -3), (6, 8), (-6, 8)],
+                &[(-3, 0), (3, 0)],
+                &[(0, -3), (3, 0), (0, 3)],
+            ],
+            Self::Menu => &[&[(-9, -7), (9, -7)], &[(-9, 0), (9, 0)], &[(-9, 7), (9, 7)]],
+            Self::Lock => &[
+                &[(-6, -1), (6, -1), (6, 8), (-6, 8), (-6, -1)],
+                &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, -1)],
+                &[(0, 2), (0, 5)],
+            ],
+        };
+        let additions: &[&[(i32, i32)]] = if plus {
+            &[&[(6, 9), (12, 9)], &[(9, 6), (9, 12)]]
+        } else {
+            &[]
+        };
+        unsafe {
+            SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, color);
+            for path in paths.iter().chain(additions) {
+                let (start_x, start_y) = path[0];
+                MoveToEx(
+                    dc,
+                    x + start_x * dpi / 96,
+                    y + start_y * dpi / 96,
+                    null_mut(),
+                );
+                for &(dx, dy) in &path[1..] {
+                    LineTo(dc, x + dx * dpi / 96, y + dy * dpi / 96);
+                }
+            }
+        }
     }
 }
 

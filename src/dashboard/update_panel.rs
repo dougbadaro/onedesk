@@ -34,7 +34,7 @@ impl UpdatePanel {
         let trigger = button(
             window,
             theme,
-            "Atualizações",
+            "Menu",
             Slot::Updates,
             strong,
             ButtonTone::Secondary,
@@ -128,10 +128,12 @@ impl UpdatePanel {
         self.show(false);
     }
 
-    pub(super) fn toggle_clicked(&self, handle: nwg::ControlHandle) -> bool {
-        if handle == self.trigger.handle {
-            self.show(!self.open());
-        } else if handle == self.later.handle {
+    pub(super) fn trigger(&self) -> &nwg::Button {
+        &self.trigger
+    }
+
+    pub(super) fn dismissed(&self, handle: nwg::ControlHandle) -> bool {
+        if handle == self.later.handle {
             self.show(false);
             self.trigger.set_focus();
         } else {
@@ -140,7 +142,7 @@ impl UpdatePanel {
         true
     }
 
-    fn show(&self, visible: bool) {
+    pub(super) fn show(&self, visible: bool) {
         self.open.set(visible);
         for label in [&self.heading, &self.versions, &self.status, &self.hint] {
             label.set_visible(visible);
@@ -155,11 +157,7 @@ impl UpdatePanel {
 
     pub(super) fn action_clicked(&self, handle: nwg::ControlHandle, session_active: bool) -> bool {
         if handle == self.diagnostic.handle {
-            self.hint.set_text(if updates::diagnose().is_ok() {
-                "Consultando as duas fontes. A pasta do relatório foi aberta."
-            } else {
-                "Não foi possível abrir o relatório."
-            });
+            self.diagnose();
             return false;
         }
         if handle != self.action.handle {
@@ -187,6 +185,14 @@ impl UpdatePanel {
         false
     }
 
+    pub(super) fn diagnose(&self) {
+        self.hint.set_text(if updates::diagnose().is_ok() {
+            "Consultando as duas fontes. A pasta do relatório foi aberta."
+        } else {
+            "Não foi possível abrir o relatório."
+        });
+    }
+
     pub(super) fn poll(&self, session_active: bool) {
         if self.updates.borrow_mut().poll() {
             self.refresh(session_active);
@@ -198,7 +204,7 @@ impl UpdatePanel {
         let mut version = "—";
         let (trigger, state, hint, action, enabled) = match &updates.state {
             State::Checking => (
-                "Atualizações",
+                "Menu",
                 "Consultando versões…",
                 "Aguarde a consulta ao GitHub.",
                 "Verificando…",
@@ -207,7 +213,7 @@ impl UpdatePanel {
             State::Current => {
                 version = env!("CARGO_PKG_VERSION");
                 (
-                    "Atualizações",
+                    "Menu",
                     "O OneDesk está em dia.",
                     "",
                     "Verificar de novo",
@@ -215,7 +221,7 @@ impl UpdatePanel {
                 )
             }
             State::Portable => (
-                "Atualizações",
+                "Menu",
                 "Versão portátil",
                 "Use o OneDesk instalado pelo menu Iniciar para atualizar pelo painel.",
                 "Verificar",
@@ -224,7 +230,7 @@ impl UpdatePanel {
             State::Available(update) => {
                 version = &update.TargetFullRelease.Version;
                 (
-                    "Atualizações · disponível",
+                    "Menu · atualização disponível",
                     "Nova versão disponível",
                     "Baixe quando quiser. A instalação exige outro toque.",
                     "Baixar atualização",
@@ -235,7 +241,7 @@ impl UpdatePanel {
                 version: target,
                 percent,
             } => {
-                self.trigger.set_text("Atualizações · baixando");
+                self.trigger.set_text("Menu · baixando atualização");
                 self.versions.set_text(&versions(target));
                 self.status
                     .set_text(&format!("Baixando atualização… {percent}%"));
@@ -256,14 +262,14 @@ impl UpdatePanel {
                     "O OneDesk vai fechar e reabrir após instalar."
                 };
                 (
-                    "Atualizações · pronta",
+                    "Menu · atualização pronta",
                     "Atualização baixada",
                     hint,
                     "Instalar e reiniciar",
                     true,
                 )
             }
-            State::Failed(message) => ("Atualizações", *message, "", "Tentar novamente", true),
+            State::Failed(message) => ("Menu", *message, "", "Tentar novamente", true),
         };
         self.trigger.set_text(trigger);
         self.progress.set_visible(false);

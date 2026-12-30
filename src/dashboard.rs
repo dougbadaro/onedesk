@@ -12,6 +12,7 @@ use onedesk::session::Result;
 use crate::devices::{Device, Vault, remember};
 
 mod layout;
+mod menu;
 mod style;
 mod update_panel;
 use layout::{INITIAL_SIZE, Layout, Slot};
@@ -84,7 +85,18 @@ struct Dashboard {
     maximize: nwg::Button,
     close: nwg::Button,
     home_tab: nwg::Button,
+    new_tab: nwg::Button,
     session_tab: nwg::Button,
+    session_address: nwg::Label,
+    session_favorite: nwg::Button,
+    session_scale: nwg::Button,
+    session_test: nwg::Button,
+    session_control: nwg::Button,
+    session_folder: nwg::Button,
+    stop_viewing: nwg::Button,
+    session_zoom: Cell<bool>,
+    session_caption: RefCell<String>,
+    session_endpoint: Cell<Option<iroh::EndpointId>>,
     session_page: Rc<Cell<bool>>,
     _device_icons: [nwg::ImageList; 2],
     visible_devices: RefCell<Vec<usize>>,
@@ -104,10 +116,13 @@ struct Dashboard {
     forget: nwg::Button,
     entered: nwg::TextInput,
     name: nwg::TextInput,
+    name_label: nwg::Label,
+    edit_name: Cell<bool>,
     paste: nwg::Button,
     connect: nwg::Button,
     retry_share: nwg::Button,
     copy: nwg::Button,
+    local_info: nwg::Button,
     control: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
@@ -134,11 +149,11 @@ impl Dashboard {
             .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 30, 400)?;
+        let heading = font("Segoe UI", 33, 400)?;
         let section = font("Segoe UI", 20, 600)?;
         let body = font("Segoe UI", 21, 400)?;
         let strong = font("Segoe UI", 20, 400)?;
-        let address = font("Segoe UI", 61, 600)?;
+        let address = font("Segoe UI", 73, 600)?;
         let glyph = font("Segoe UI Symbol", 21, 400)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
@@ -154,15 +169,8 @@ impl Dashboard {
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
         let mut chrome_labels = vec![label("OneDesk", Brand, &section, ToolbarText)?];
-        let mut labels = vec![
-            label("Este dispositivo", LocalTitle, &heading, LocalText)?,
-            label(
-                "Envie o convite em particular.",
-                LocalHint,
-                &body,
-                LocalMuted,
-            )?,
-        ];
+        let labels = vec![label("Este dispositivo", LocalTitle, &heading, LocalText)?];
+        let session_address = label("", SessionAddress, &body, LabelTone::ConnectionText)?;
         let share_state = label("", ShareStateText, &address, Accent)?;
         let library_title = label("Sessões recentes", LibraryTitle, &section, Text)?;
         let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
@@ -189,14 +197,14 @@ impl Dashboard {
             &glyph,
             Quiet,
         )?;
-        labels.push(self::label(
+        let name_label = self::label(
             &window,
             &mut theme,
             "Nome opcional",
             NameLabel,
             &body,
             LocalMuted,
-        )?);
+        )?;
         let name = input(&window, &mut theme, "Ex.: PC da loja", Name, 60, &body)?;
 
         let minimize = button(&window, &mut theme, "Minimizar", Minimize, &glyph, Quiet)?;
@@ -219,9 +227,17 @@ impl Dashboard {
         let connect = button(&window, &mut theme, "Conectar", Connect, &glyph, Quiet)?;
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
         let home_tab = button("Nova sessão", HomeTab, Secondary)?;
+        let new_tab = button("Inserir novo endereço", NewTab, Quiet)?;
         let session_tab = button("Sessão", SessionTab, Quiet)?;
+        let session_favorite = button("Favoritar sessão", SessionFavorite, Quiet)?;
+        let session_control = button("Alternar controle remoto (F6)", SessionControl, Quiet)?;
+        let session_folder = button("Abrir pasta dos relatórios (F9)", SessionFolder, Quiet)?;
+        let session_scale = button("Ajustar tela à janela", SessionScale, Quiet)?;
+        let session_test = button("Iniciar ou parar diagnóstico (F8)", SessionTest, Quiet)?;
+        let stop_viewing = button("Encerrar transmissão", StopViewing, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let copy = button("Convidar", Copy, Secondary)?;
+        let local_info = button("Sobre este dispositivo", LocalInfo, Quiet)?;
         let control = button("Alvo", Control, Quiet)?;
         let reset = button("Revogar convites", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
@@ -278,16 +294,30 @@ impl Dashboard {
             entered,
             paste,
             name,
+            name_label,
+            edit_name: Cell::new(false),
             connect,
             retry_share,
             copy,
+            local_info,
             control,
             viewport,
             minimize,
             maximize,
             close,
             home_tab,
+            new_tab,
             session_tab,
+            session_address,
+            session_favorite,
+            session_control,
+            session_folder,
+            session_scale,
+            session_test,
+            stop_viewing,
+            session_zoom: Cell::new(false),
+            session_caption: RefCell::new(String::new()),
+            session_endpoint: Cell::new(None),
             session_page,
             reset,
             stop,
@@ -363,17 +393,63 @@ impl Dashboard {
             }
         } else if handle == self.close.handle {
             nwg::stop_thread_dispatch();
-        } else if self.updates.toggle_clicked(handle) {
-            if self.updates.open() {
-                self.set_session_page(false);
-            }
+        } else if handle == self.updates.trigger().handle {
+            self.open_menu();
+        } else if self.updates.dismissed(handle) {
             self.refresh_library_visibility();
         } else if self.updates.action_clicked(handle, self.session_active()) {
             nwg::stop_thread_dispatch();
         } else if handle == self.home_tab.handle {
             self.set_session_page(false);
+        } else if handle == self.new_tab.handle {
+            self.updates.hide();
+            self.set_session_page(false);
+            self.entered.set_focus();
         } else if handle == self.session_tab.handle && self.viewer.borrow().is_some() {
             self.set_session_page(true);
+        } else if handle == self.session_scale.handle {
+            let enlarge = !self.session_zoom.get();
+            if self.notify_viewer(
+                crate::windows_app::RESIZE_REMOTE_IMAGE,
+                usize::from(enlarge),
+            ) {
+                self.session_zoom.set(enlarge);
+                self.session_scale.set_text(if enlarge {
+                    "Restaurar tamanho original"
+                } else {
+                    "Ajustar tela à janela"
+                });
+            }
+        } else if handle == self.session_favorite.handle {
+            if let Some(index) = self.session_device() {
+                self.toggle_favorite(index);
+            }
+        } else if [
+            &self.session_test,
+            &self.session_control,
+            &self.session_folder,
+        ]
+        .iter()
+        .any(|button| handle == button.handle)
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_F8, VK_F9};
+            let key = if handle == self.session_control.handle {
+                VK_F6
+            } else if handle == self.session_folder.handle {
+                VK_F9
+            } else {
+                VK_F8
+            };
+            self.notify_viewer(
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
+                key as usize,
+            );
+        } else if handle == self.local_info.handle {
+            nwg::modal_info_message(
+                &self.window,
+                "Este dispositivo",
+                "O endereço identifica este computador. Para autorizar o acesso, copie o convite completo em Convidar e envie-o em particular.",
+            );
         } else if handle == self.recent.handle || handle == self.favorites.handle {
             self.favorites_only.set(handle == self.favorites.handle);
             self.refresh_list();
@@ -390,7 +466,9 @@ impl Dashboard {
             self.list.set_column_width(0, -2);
             self.refresh_library_visibility();
         } else if handle == self.favorite.handle {
-            self.toggle_favorite();
+            if let Some(index) = self.selected_device() {
+                self.toggle_favorite(index);
+            }
         } else if handle == self.paste.handle {
             let invitation = nwg::Clipboard::data_text(&self.window).and_then(extract_invite);
             match invitation {
@@ -423,11 +501,11 @@ impl Dashboard {
                 self.status
                     .set_text(&format!("Não foi possível abrir o alvo: {error}"));
             }
-        } else if handle == self.stop.handle {
+        } else if handle == self.stop_viewing.handle || handle == self.stop.handle {
             self.viewer.borrow_mut().take();
             self.set_session_page(false);
             self.status.set_text("Sessão encerrada.");
-            if self.incoming.get() {
+            if handle == self.stop.handle && self.incoming.get() {
                 let sent = self
                     .host
                     .borrow_mut()
@@ -455,6 +533,69 @@ impl Dashboard {
         }
     }
 
+    fn open_menu(&self) {
+        use menu::Action;
+        let Some(action) = menu::choose(
+            self.window.handle.hwnd().unwrap().cast(),
+            self.updates.trigger().handle.hwnd().unwrap().cast(),
+            self.reset.enabled(),
+        ) else {
+            return;
+        };
+        match action {
+            Action::Updates | Action::Diagnostics => {
+                self.set_session_page(false);
+                self.updates.show(true);
+                self.refresh_buttons();
+                self.refresh_library_visibility();
+                if matches!(action, Action::Diagnostics) {
+                    self.updates.diagnose();
+                }
+            }
+            Action::Revoke => self.button_event(self.reset.handle),
+            Action::Devices => {
+                self.updates.hide();
+                self.set_session_page(false);
+                self.favorites_only.set(false);
+                self.refresh_list();
+            }
+            Action::Name => {
+                self.updates.hide();
+                self.edit_name.set(true);
+                self.set_session_page(false);
+                self.name.set_focus();
+            }
+            Action::Help => {
+                nwg::modal_info_message(
+                    &self.window,
+                    "Ajuda",
+                    "Cole o convite completo na barra superior. Na aba da sessão, alterne o tamanho da tela ou use F8 no visualizador para gravar um diagnóstico.",
+                );
+            }
+            Action::About => {
+                nwg::modal_info_message(
+                    &self.window,
+                    "Sobre o OneDesk",
+                    concat!("OneDesk ", env!("CARGO_PKG_VERSION")),
+                );
+            }
+            Action::Exit => nwg::stop_thread_dispatch(),
+        }
+    }
+
+    fn notify_viewer(&self, message: u32, parameter: usize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, PostMessageW};
+        unsafe {
+            let child = FindWindowExW(
+                self.viewport.handle.hwnd().unwrap().cast(),
+                std::ptr::null_mut(),
+                windows_sys::w!("STATIC"),
+                windows_sys::w!("Tela remota"),
+            );
+            !child.is_null() && PostMessageW(child, message, parameter, 0) != 0
+        }
+    }
+
     fn session_active(&self) -> bool {
         self.viewer.borrow().is_some() || self.incoming.get()
     }
@@ -471,6 +612,7 @@ impl Dashboard {
         self.viewport.set_visible(session);
         self.refresh_buttons();
         self.refresh_library_visibility();
+        style::relayout(&self.window);
     }
 
     fn restart_sharing(&self) {
@@ -494,6 +636,20 @@ impl Dashboard {
             self.entered.set_focus();
             return;
         };
+        if self.viewer.borrow().is_some() {
+            return;
+        }
+        let address = device_address(&invitation).unwrap_or_default();
+        let title = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&address);
+        self.session_caption.replace(title.to_owned());
+        self.session_address.set_text(&address);
+        self.session_endpoint.set(device_endpoint(&invitation));
+        self.session_zoom.set(false);
+        self.session_scale.set_text("Ajustar tela à janela");
         let remember = name.map(|name| Device {
             name,
             invitation: invitation.clone(),
@@ -600,6 +756,7 @@ impl Dashboard {
                                 *self.devices.borrow_mut() = next;
                                 self.entered.set_text("");
                                 self.name.set_text("");
+                                self.edit_name.set(false);
                                 self.refresh_list();
                                 self.status
                                     .set_text("Conectado. O computador foi salvo na lista.");
@@ -679,10 +836,15 @@ impl Dashboard {
             .and_then(|row| self.visible_devices.borrow().get(row).copied())
     }
 
-    fn toggle_favorite(&self) {
-        let Some(index) = self.selected_device() else {
-            return;
-        };
+    fn session_device(&self) -> Option<usize> {
+        let endpoint = self.session_endpoint.get()?;
+        self.devices
+            .borrow()
+            .iter()
+            .position(|device| device_endpoint(&device.invitation) == Some(endpoint))
+    }
+
+    fn toggle_favorite(&self, index: usize) {
         let mut next = self.devices.borrow().clone();
         next[index].favorite = !next[index].favorite;
         match self.vault.save_devices(&next) {
@@ -788,9 +950,39 @@ impl Dashboard {
             label.set_visible(home);
         }
         self.share_state.set_visible(home);
-        self.name.set_visible(home);
+        self.name.set_visible(home && self.edit_name.get());
+        self.name_label.set_visible(home && self.edit_name.get());
+        self.local_info.set_visible(home);
         self.control.set_visible(home && self.incoming.get());
         self.reset.set_visible(home);
+        self.entered.set_visible(home);
+        self.session_address.set_visible(!home);
+        self.paste.set_visible(home);
+        self.connect.set_visible(home);
+        for button in [
+            &self.session_favorite,
+            &self.session_scale,
+            &self.session_test,
+            &self.session_control,
+            &self.session_folder,
+            &self.stop_viewing,
+        ] {
+            button.set_visible(!home);
+        }
+        self.new_tab.set_visible(!viewing);
+        self.session_tab.set_visible(viewing);
+        if viewing {
+            self.session_tab.set_text(&self.session_caption.borrow());
+            let index = self.session_device();
+            self.session_favorite.set_enabled(index.is_some());
+            self.session_favorite.set_text(
+                if index.is_some_and(|index| self.devices.borrow()[index].favorite) {
+                    "Remover sessão dos favoritos"
+                } else {
+                    "Favoritar sessão"
+                },
+            );
+        }
         self.session_tab.set_enabled(viewing);
         self.paste.set_enabled(!viewing);
         self.join.set_enabled(!viewing && selected.is_some());
@@ -799,7 +991,7 @@ impl Dashboard {
         self.copy.set_visible(sharing && home);
         self.retry_share.set_visible(!sharing && home);
         self.reset.set_enabled(invite_ready || !sharing);
-        self.stop.set_visible(self.session_active());
+        self.stop.set_visible(home && self.incoming.get());
         self.copy.set_enabled(invite_ready);
         self.control.set_enabled(self.incoming.get());
         self.favorite.set_enabled(!viewing && selected.is_some());
@@ -816,20 +1008,29 @@ impl Dashboard {
             },
         );
         self.updates.refresh(self.session_active());
-        let address = self
-            .outgoing
-            .borrow()
-            .as_deref()
-            .and_then(|invite| invite.split('|').nth(1))
-            .and_then(|id| id.parse::<iroh::EndpointId>().ok())
-            .map(|id| id.fmt_short().to_string().to_uppercase());
+        let address = self.outgoing.borrow().as_deref().and_then(device_address);
         self.share_state
-            .set_text(address.as_deref().unwrap_or(if sharing {
-                "Aguardando…"
-            } else {
-                "Indisponível"
-            }));
+            .set_text(
+                address
+                    .as_deref()
+                    .unwrap_or(if sharing { "—" } else { "Indisponível" }),
+            );
     }
+}
+
+fn device_endpoint(invitation: &str) -> Option<iroh::EndpointId> {
+    invitation.split('|').nth(1)?.parse().ok()
+}
+
+fn device_address(invitation: &str) -> Option<String> {
+    let id = device_endpoint(invitation)?;
+    let short = id.fmt_short().to_string().to_uppercase();
+    Some(format!(
+        "{} {} {}",
+        short.get(..2)?,
+        short.get(2..6)?,
+        short.get(6..)?
+    ))
 }
 
 fn extract_invite(text: String) -> Option<String> {
@@ -853,7 +1054,7 @@ fn label(
 ) -> Result<nwg::Label> {
     let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Label::default();
-    let alignment = if matches!(slot, Slot::ShareStateText | Slot::Status | Slot::LocalHint) {
+    let alignment = if matches!(slot, Slot::ShareStateText | Slot::Status) {
         nwg::HTextAlign::Center
     } else {
         nwg::HTextAlign::Left
@@ -949,7 +1150,7 @@ fn device_tiles() -> Result<nwg::ImageList> {
         .build(&mut tile)?;
     let mut images = nwg::ImageList::default();
     nwg::ImageList::builder()
-        .size((244, 144))
+        .size((292, 192))
         .initial(1)
         .build(&mut images)?;
     if images.add_bitmap(&tile) < 0 {

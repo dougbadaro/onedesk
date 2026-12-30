@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
@@ -75,10 +75,10 @@ struct Probe {
 }
 
 impl Viewer {
-    pub(super) fn new(hwnd: HWND, open: Open) -> io::Result<Self> {
+    pub(super) fn new(hwnd: HWND, open: Open, enlarge: Rc<Cell<bool>>) -> io::Result<Self> {
         let mut viewer = Self {
             open,
-            hook: Hook::new(hwnd)?,
+            hook: Hook::new(hwnd, enlarge)?,
             session: None,
             label: "F6 Ativar controle",
             next: 0,
@@ -454,14 +454,14 @@ struct Capture {
 }
 
 impl Hook {
-    fn new(hwnd: HWND) -> io::Result<Self> {
+    fn new(hwnd: HWND, enlarge: Rc<Cell<bool>>) -> io::Result<Self> {
         let handle = nwg::ControlHandle::Hwnd(hwnd.cast());
         let state = Rc::<RefCell<Capture>>::default();
         let capture = Rc::clone(&state);
         let handler = nwg::bind_raw_event_handler(&handle, 0x10000, move |hwnd, msg, w, l| {
             // SetCapture and ReleaseCapture can synchronously send a nested message.
             let mut capture = capture.try_borrow_mut().ok()?;
-            input(hwnd.cast(), msg, w, l, &mut capture)
+            input(hwnd.cast(), msg, w, l, &mut capture, enlarge.get())
         })
         .map_err(io::Error::other)?;
         Ok(Self { handler, state })
@@ -474,7 +474,14 @@ impl Drop for Hook {
     }
 }
 
-fn input(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, state: &mut Capture) -> Option<LRESULT> {
+fn input(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    state: &mut Capture,
+    enlarge: bool,
+) -> Option<LRESULT> {
     if state.enabled {
         match msg {
             WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED
@@ -530,6 +537,7 @@ fn input(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, state: &mut Capture) -> Opt
                         (rect.right, rect.bottom),
                         state.dimensions,
                         state.buttons != 0,
+                        enlarge,
                     )
                 {
                     state.push(Event::Point {
@@ -583,17 +591,11 @@ fn normalized(
     client: (i32, i32),
     frame: (usize, usize),
     drag: bool,
+    enlarge: bool,
 ) -> Option<(u16, u16)> {
-    if client.0 <= 0 || client.1 <= 0 || frame.0 == 0 || frame.1 == 0 {
-        return None;
-    }
-    let scale = (f64::from(client.0) / frame.0 as f64).min(f64::from(client.1) / frame.1 as f64);
-    let (width, height) = (
-        (frame.0 as f64 * scale) as i32,
-        (frame.1 as f64 * scale) as i32,
-    );
-    let x = point.x - (client.0 - width) / 2;
-    let y = point.y - (client.1 - height) / 2;
+    let (left, top, width, height) = super::viewer_window::fit(client, frame, enlarge);
+    let x = point.x - left;
+    let y = point.y - top;
     if width == 0 || height == 0 || (!drag && (x < 0 || y < 0 || x >= width || y >= height)) {
         return None;
     }
@@ -657,16 +659,33 @@ mod tests {
     #[test]
     fn excludes_letterbox_and_clamps_drags() {
         let frame = (1920, 1080);
-        assert!(normalized(POINT { x: 500, y: 20 }, (1000, 1000), frame, false).is_none());
+        assert!(normalized(POINT { x: 500, y: 20 }, (1000, 1000), frame, false, true).is_none());
         assert!(
-            normalized(POINT { x: 500, y: 20 }, (1000, 1000), frame, true)
+            normalized(POINT { x: 500, y: 20 }, (1000, 1000), frame, true, true)
                 .unwrap()
                 .1
                 < 70
         );
-        let (x, y) = normalized(POINT { x: 500, y: 500 }, (1000, 1000), frame, false).unwrap();
+        let (x, y) =
+            normalized(POINT { x: 500, y: 500 }, (1000, 1000), frame, false, true).unwrap();
         assert!((32768..32900).contains(&x));
         assert!((32768..32900).contains(&y));
+    }
+
+    #[test]
+    fn smaller_remote_screen_stays_centered_and_ignores_margins_at_original_size() {
+        let client = (1920, 1000);
+        let frame = (1366, 768);
+        assert_eq!(
+            super::super::viewer_window::fit(client, frame, false),
+            (277, 116, 1366, 768)
+        );
+        assert_eq!(
+            normalized(POINT { x: 276, y: 116 }, client, frame, false, false),
+            None
+        );
+        assert!(normalized(POINT { x: 277, y: 116 }, client, frame, false, false).is_some());
+        assert!(normalized(POINT { x: 276, y: 116 }, client, frame, false, true).is_some());
     }
 
     #[test]
