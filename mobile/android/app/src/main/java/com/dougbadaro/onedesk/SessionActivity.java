@@ -144,7 +144,9 @@ public final class SessionActivity extends Activity {
         viewport.addView(screen.cursorOverlay(), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
-        controls.addView(keyboardButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams keyboardSlot = new LinearLayout.LayoutParams(dp(48), dp(48));
+        keyboardSlot.bottomMargin = dp(2);
+        controls.addView(keyboardButton, keyboardSlot);
         controls.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
         viewport.addView(controls, new FrameLayout.LayoutParams(dp(48), -2,
                 Gravity.END | Gravity.CENTER_VERTICAL));
@@ -168,7 +170,7 @@ public final class SessionActivity extends Activity {
         button.setContentDescription(description);
         button.setAllCaps(false);
         button.setTextColor(0xfff8f8f8);
-        button.setTextSize(22);
+        button.setTextSize(20);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);

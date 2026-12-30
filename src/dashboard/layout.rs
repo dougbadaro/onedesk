@@ -87,7 +87,9 @@ impl Layout {
         let list_end = tools - 8;
         let center = w / 2;
         let wide = w >= 900;
-        let invite_action = center + if wide { 274 } else { 200 };
+        let invite_action = (center + 274).min(right - 125);
+        let address_width = if wide { 376 } else { 328 };
+        let address_left = center - address_width / 2;
         match slot {
             Toolbar => (0, 0, w, 39),
             Mark => (9, 9, 22, 20),
@@ -112,9 +114,14 @@ impl Layout {
             Invite => (56, 44, w - 200, 28),
             Paste => (w - 140, 41, 40, 35),
             Connect => (w - 98, 41, 44, 35),
-            LocalTitle => (center - 375, 162, 193, 35),
-            ShareStateText => (center - 184, 132, if wide { 376 } else { 310 }, 79),
-            LocalInfo => (invite_action - 74, 162, 32, 35),
+            LocalTitle => (
+                edge.max(center - 375),
+                162,
+                if wide { 184 } else { 172 },
+                35,
+            ),
+            ShareStateText => (address_left, 135, address_width, 87),
+            LocalInfo => (invite_action - 70, 162, 28, 35),
             Copy => (invite_action, 162, 125, 35),
             Control => (edge, 202, 70, 34),
             Revoke => (invite_action - 40, 162, 31, 35),
@@ -130,8 +137,8 @@ impl Layout {
             UpdateSurface => (edge, updates_top, span, 169),
             DevicesPanel => (edge, list_top, span, (list_end - list_top).max(1)),
             Devices => (edge, list_top, span, list_end - list_top),
-            EmptyTitle => (edge, list_top + 3, span - 34, 22),
-            Empty => (edge, list_top + 27, span - 34, 22),
+            EmptyTitle => (edge, list_top + 7, span - 34, 23),
+            Empty => (edge, list_top + 31, span - 34, 22),
             Reconnect => (edge + 12, tools, 126, 34),
             Favorite => (edge + 145, tools, 142, 34),
             Remove => (right - 116, tools, 104, 34),
@@ -228,7 +235,10 @@ mod tests {
             for (left, right) in [
                 (Brand, Updates),
                 (Invite, Paste),
-                (ShareStateText, Copy),
+                (LocalTitle, ShareStateText),
+                (ShareStateText, LocalInfo),
+                (LocalInfo, Revoke),
+                (Revoke, Copy),
                 (Favorites, Recent),
                 (Recent, Grid),
                 (SessionAddress, SessionFavorite),

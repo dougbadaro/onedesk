@@ -154,7 +154,7 @@ impl Dashboard {
         let section = font("Segoe UI", 20, 600)?;
         let body = font("Segoe UI", 21, 400)?;
         let strong = font("Segoe UI", 20, 400)?;
-        let address = font("Segoe UI", 73, 600)?;
+        let address = font("Segoe UI", 64, 600)?;
         let glyph = font("Segoe UI Symbol", 21, 400)?;
         let category = font("Segoe UI", 25, 400)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));

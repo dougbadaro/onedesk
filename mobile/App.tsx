@@ -15,7 +15,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
+import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 type UpdateOffer = {
   stage: 'AVAILABLE' | 'DOWNLOADING' | 'READY';
@@ -43,10 +43,14 @@ const palette = {
   raised: '#343434',
   border: '#555555',
   accent: '#F1F1F1',
+  banner: '#B63830',
   primary: '#AC342C',
   text: '#F8F8F8',
   muted: '#BBBBBB',
 };
+
+const PAGE_MAX_WIDTH = 900;
+const CARD_GAP = 12;
 
 function Action({
   children,
@@ -105,7 +109,13 @@ function UpdateNotice({offer, onPress}: {offer: UpdateOffer; onPress: () => void
 
 function Home() {
   const {width} = useWindowDimensions();
-  const tablet = width >= 700;
+  const insets = useSafeAreaInsets();
+  const usableWidth = width - insets.left - insets.right;
+  const tablet = usableWidth >= 700;
+  const padding = tablet ? 34 : 20;
+  const contentWidth = Math.min(usableWidth, PAGE_MAX_WIDTH) - padding * 2;
+  const columns = contentWidth >= 690 ? 3 : contentWidth >= 480 ? 2 : 1;
+  const cardWidth = Math.max(0, Math.floor((contentWidth - CARD_GAP * (columns - 1)) / columns));
   const [invite, setInvite] = useState('');
   const [focused, setFocused] = useState(false);
   const [computers, setComputers] = useState<Computer[]>([]);
@@ -237,7 +247,7 @@ function Home() {
         <View style={styles.headerButton} />
       </View>
       <ScrollView keyboardShouldPersistTaps="handled">
-        <View style={[styles.page, tablet && styles.wide]}>
+        <View style={[styles.page, {paddingHorizontal: padding}, tablet && styles.wide]}>
           <View style={[styles.inviteField, focused && styles.focusedField]}>
             <TextInput
               accessibilityLabel="Convite do outro PC"
@@ -281,7 +291,7 @@ function Home() {
           ) : (
             <View style={styles.devices}>
               {computers.map(device => (
-                <View key={device.id} style={[styles.deviceTile, tablet && styles.tabletTile]}>
+                <View key={device.id} style={[styles.deviceTile, {width: cardWidth}]}>
                   <Pressable accessibilityRole="button" accessibilityLabel={`Reconectar a ${device.name}`}
                     disabled={opening || savingName} onPress={() => void open(device.id)}
                     style={opening && styles.dimmed}>
@@ -326,11 +336,11 @@ export default function App() {
 
 const styles = StyleSheet.create({
   safeArea: {flex: 1, backgroundColor: palette.base},
-  banner: {backgroundColor: '#B63830', alignItems: 'center', paddingVertical: 6},
+  banner: {backgroundColor: palette.banner, alignItems: 'center', paddingVertical: 6},
   bannerText: {color: palette.text, fontSize: 14, fontWeight: '600'},
-  page: {width: '100%', maxWidth: 560, alignSelf: 'center', paddingHorizontal: 20,
+  page: {width: '100%', maxWidth: PAGE_MAX_WIDTH, alignSelf: 'center',
     paddingTop: 14, paddingBottom: 32, gap: 12},
-  wide: {maxWidth: 900, paddingHorizontal: 34, paddingTop: 22},
+  wide: {paddingTop: 22},
   header: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingHorizontal: 12, minHeight: 64},
   headerButton: {width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center'},
@@ -338,21 +348,20 @@ const styles = StyleSheet.create({
   brandGroup: {flexDirection: 'row', alignItems: 'center', gap: 8},
   mark: {width: 32, height: 32},
   brand: {color: palette.text, fontSize: 25, fontWeight: '700'},
-  connectionActions: {alignItems: 'center'},
+  connectionActions: {alignItems: 'center', marginBottom: 1},
   libraryBar: {borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.border,
     paddingVertical: 10, marginTop: 20},
-  devices: {flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start'},
-  deviceTile: {width: '100%', maxWidth: 340, borderRadius: 6,
+  devices: {flexDirection: 'row', flexWrap: 'wrap', gap: CARD_GAP, alignItems: 'flex-start'},
+  deviceTile: {borderRadius: 6,
     overflow: 'hidden', backgroundColor: palette.panel, borderBottomWidth: 3,
     borderBottomColor: '#567298'},
-  tabletTile: {width: 'auto', flexBasis: 230, flexGrow: 1, maxWidth: 270},
   deviceActions: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end'},
   deviceEditor: {paddingHorizontal: 8},
   renameInput: {backgroundColor: palette.base, color: palette.text, borderRadius: 6,
     fontSize: 16, minHeight: 48, paddingHorizontal: 10},
   preview: {height: 140, alignItems: 'center', justifyContent: 'center',
     backgroundColor: '#28313A'},
-  deviceIcon: {width: 60, height: 60},
+  deviceIcon: {width: 52, height: 52},
   section: {color: palette.text, fontSize: 16, fontWeight: '600'},
   itemTitle: {color: palette.text, fontSize: 15, fontWeight: '700', padding: 11},
   body: {color: palette.muted, fontSize: 15, lineHeight: 21},
@@ -376,9 +385,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 9,
   },
-  primaryAction: {backgroundColor: palette.primary},
+  primaryAction: {backgroundColor: palette.primary, minWidth: 100},
   softAction: {backgroundColor: palette.raised},
-  actionText: {fontSize: 15, fontWeight: '600', color: palette.accent, textAlign: 'center'},
+  actionText: {fontSize: 15, fontWeight: '500', color: palette.accent, textAlign: 'center'},
   primaryText: {color: palette.text},
   dimmed: {opacity: 0.65},
   notice: {fontSize: 15, color: palette.accent},
