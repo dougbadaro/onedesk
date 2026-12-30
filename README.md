@@ -47,7 +47,7 @@ Com ambos os PCs atualizados, o mesmo clique no alvo também registra a fila de 
 
 Quando o transmissor usa GDI, a pasta de diagnóstico **desse PC** contém `OneDesk-captura.log`, com a justificativa da transição de DXGI para GDI.
 
-O transmissor precisa estar desbloqueado e com um monitor ativo nesta versão. O controle usa as permissões normais do Windows para teclado e mouse, inclusive as restrições para aplicativos elevados.
+O transmissor precisa estar desbloqueado e com o monitor principal ativo. Em computadores com vários monitores, a imagem e o mouse remoto correspondem ao monitor principal. O controle usa as permissões normais do Windows para teclado e mouse, inclusive as restrições para aplicativos elevados.
 
 ## Compartilhar na rede local
 

@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use onedesk::internet::ControlStream;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use super::control_wire::{
     Event, GREETING, LEGACY_GREETING, PACKET, PREVIOUS_GREETING, RESPONSE, TEXT_GREETING, reply,
@@ -50,12 +48,8 @@ fn run(
 ) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
-    if ![TEXT_GREETING, GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting)
-        || !single_monitor()
-    {
-        return Err(io::Error::other(
-            "Controle exige um monitor único e compatível.",
-        ));
+    if ![TEXT_GREETING, GREETING, PREVIOUS_GREETING, LEGACY_GREETING].contains(&&greeting) {
+        return Err(io::Error::other("Protocolo de controle incompatível."));
     }
     if !permission.lock().unwrap().allows_control() {
         return Err(io::Error::other("Sessão de visualização encerrada."));
@@ -98,7 +92,7 @@ fn input_loop(
         }
         let applied = {
             let mut state = permission.lock().unwrap();
-            if !state.allows_control() || !single_monitor() {
+            if !state.allows_control() {
                 return Ok(());
             }
             if let Some(probes) = probes
@@ -122,10 +116,6 @@ fn input_loop(
             stream.write_packet(&response)?;
         }
     }
-}
-
-fn single_monitor() -> bool {
-    unsafe { GetSystemMetrics(SM_CMONITORS) == 1 }
 }
 
 #[derive(Default)]
@@ -175,7 +165,8 @@ impl Held {
                 if width <= 0 || height <= 0 {
                     return false;
                 }
-                // Coordinates refer to the image, with half a logical pixel of margin at each edge.
+                // Without VIRTUALDESK, Windows maps absolute input to the primary
+                // monitor, matching the screen selected by the capture backend.
                 let position = mouse(
                     MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
                     i32::from(x),
@@ -289,5 +280,48 @@ mod tests {
         assert!(controlled.allows_control());
         controlled.set_online(false);
         assert!(!controlled.allows_control());
+    }
+
+    #[test]
+    #[ignore = "requer dois monitores ativos no Windows e acesso ao relay para o convite de teste"]
+    fn accepts_control_on_a_windows_pc_with_multiple_monitors() {
+        use onedesk::internet::Internet;
+        use onedesk::session::CODE_LEN;
+        assert!(
+            unsafe { GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CMONITORS) }
+                > 1
+        );
+        let host = Internet::bind(false).unwrap();
+        let code = [24; CODE_LEN];
+        let invitation = host.invite_with_direct(&code).unwrap().parse().unwrap();
+        let server = std::thread::spawn(move || {
+            let video = host.accept(&code).unwrap();
+            let control = video.control_channel(false)().unwrap();
+            let mut permission = Permission::default();
+            permission.set_online(true);
+            serve(
+                control,
+                &Arc::new(Mutex::new(permission)),
+                &HostProbe::default(),
+            );
+        });
+        let viewer = Internet::bind_viewer().unwrap();
+        let video = viewer.connect(&invitation).unwrap();
+        let mut control = video.control_channel(true)().unwrap();
+        control.write_packet(TEXT_GREETING).unwrap();
+        let mut grant = [0; 8];
+        control
+            .read_packet(&mut grant, Duration::from_secs(4))
+            .unwrap();
+        control
+            .write_packet(&Event::Pulse.encode(grant, 0))
+            .unwrap();
+        let mut response = [0; RESPONSE];
+        control
+            .read_packet(&mut response, Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(response[8], 1);
+        drop(control);
+        server.join().unwrap();
     }
 }

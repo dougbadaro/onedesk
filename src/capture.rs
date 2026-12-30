@@ -7,10 +7,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dxgi_capture_rs::{CaptureError, DXGIManager};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
-    DESKTOPHORZRES, DESKTOPVERTRES, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC,
-    GetDeviceCaps, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDCW,
+    CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
+    DISPLAY_DEVICEW, DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
+    EnumDisplaySettingsW, GdiFlush, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint, SRCCOPY, SelectObject,
 };
 
 pub struct CapturedFrame {
@@ -117,10 +120,13 @@ impl DesktopCapture {
     }
     pub fn new() -> io::Result<Self> {
         match DXGIManager::new(16) {
-            Ok(capture) => Ok(Self::Dxgi {
+            Ok(capture) if dxgi_geometry_identifies_primary(capture.geometry()) => Ok(Self::Dxgi {
                 capture: Box::new(capture),
                 first_frame_deadline: Some(Instant::now() + Duration::from_secs(2)),
             }),
+            Ok(_) => {
+                Self::fallback("Não foi possível confirmar que a saída DXGI é o monitor principal")
+            }
             Err(error) => Self::fallback(error),
         }
     }
@@ -185,6 +191,54 @@ impl DesktopCapture {
     }
 }
 
+fn primary_device() -> io::Result<[u16; 32]> {
+    let mut monitor = MONITORINFOEXW::default();
+    monitor.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    unsafe {
+        let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if primary.is_null() || GetMonitorInfoW(primary, &mut monitor.monitorInfo) == 0 {
+            return Err(io::Error::other("Monitor principal indisponível"));
+        }
+    }
+    Ok(monitor.szDevice)
+}
+
+fn display_size(device: &[u16; 32]) -> Option<(usize, usize)> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    (ok != 0).then_some((mode.dmPelsWidth as usize, mode.dmPelsHeight as usize))
+}
+
+fn dxgi_geometry_identifies_primary(size: (usize, usize)) -> bool {
+    let Ok(primary) = primary_device() else {
+        return false;
+    };
+    if display_size(&primary) != Some(size) {
+        return false;
+    }
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if unsafe { EnumDisplayDevicesW(null_mut(), index, &mut device, 0) } == 0 {
+            return true;
+        }
+        if device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0
+            && device.DeviceName != primary
+            && display_size(&device.DeviceName).is_none_or(|other| other == size)
+        {
+            // The DXGI wrapper exposes only dimensions. Use a named GDI device if
+            // another output could be mistaken for the primary monitor.
+            return false;
+        }
+    }
+    false
+}
+
 pub struct GdiCapture {
     screen: HDC,
     memory: HDC,
@@ -199,25 +253,26 @@ pub struct GdiCapture {
 
 impl GdiCapture {
     fn new() -> io::Result<Self> {
+        let device = primary_device()?;
+        let (width, height) = display_size(&device)
+            .ok_or_else(|| io::Error::other("Dimensões do monitor principal indisponíveis"))?;
         let mut capture = Self {
             screen: null_mut(),
             memory: null_mut(),
             bitmap: null_mut(),
             previous: null_mut(),
             pixels: null_mut(),
-            width: 0,
-            height: 0,
+            width: i32::try_from(width).map_err(io::Error::other)?,
+            height: i32::try_from(height).map_err(io::Error::other)?,
             len: 0,
             next_frame: Instant::now(),
         };
         // The selected bitmap and both DCs stay owned by this value on the capture thread.
         unsafe {
-            capture.screen = GetDC(null_mut());
+            capture.screen = CreateDCW(null_mut(), device.as_ptr(), null_mut(), null_mut());
             if capture.screen.is_null() {
                 return Err(io::Error::other("A área de trabalho está indisponível"));
             }
-            capture.width = GetDeviceCaps(capture.screen, DESKTOPHORZRES as i32);
-            capture.height = GetDeviceCaps(capture.screen, DESKTOPVERTRES as i32);
             capture.len = match capture.width.checked_mul(capture.height) {
                 Some(pixels)
                     if capture.width > 0 && capture.height > 0 && pixels <= 4096 * 2160 =>
@@ -312,7 +367,7 @@ impl Drop for GdiCapture {
                 DeleteDC(self.memory);
             }
             if !self.screen.is_null() {
-                ReleaseDC(null_mut(), self.screen);
+                DeleteDC(self.screen);
             }
         }
     }
@@ -327,6 +382,10 @@ mod tests {
     fn captures_with_gdi_when_dxgi_has_no_output() {
         let mut capture = DesktopCapture::fallback("NoOutput").unwrap();
         let frame = capture.frame().unwrap().unwrap();
+        assert_eq!(
+            (frame.width as usize, frame.height as usize),
+            display_size(&primary_device().unwrap()).unwrap()
+        );
         assert_eq!(
             frame.pixels.len(),
             frame.width as usize * frame.height as usize * 4

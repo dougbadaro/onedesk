@@ -266,6 +266,7 @@ public final class SessionActivity extends Activity {
     private String controlLabel() {
         if (viewOnly) return "Só visualização";
         if (controlStatus == 2) return "Mouse ativo · atualize o PC para digitar";
+        if (controlStatus == -2) return "Controle indisponível · confira a versão no PC";
         return controlStatus > 0 ? "Controle ativo" :
                 controlStatus < 0 ? "Reconectando o controle…" : "Preparando controle…";
     }

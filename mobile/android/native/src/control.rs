@@ -12,6 +12,7 @@ const QUEUE_LIMIT: usize = 128;
 const PULSE: Duration = Duration::from_millis(750);
 const POLL: Duration = Duration::from_millis(180);
 const RETRY: Duration = Duration::from_secs(3);
+const SLOW_RETRY: Duration = Duration::from_secs(8);
 
 pub struct Control(Arc<Shared>);
 
@@ -94,6 +95,7 @@ fn reconnect(shared: &Shared, open: &impl Fn() -> io::Result<ControlStream>) {
         stream.read_packet(&mut grant, Duration::from_secs(3))?;
         Ok((stream, grant))
     };
+    let mut failures = 0u32;
     while !shared.stopped.load(Ordering::Acquire) {
         let (channel, mode) = match handshake(TEXT_GREETING) {
             Ok(channel) => (Ok(channel), 1),
@@ -104,15 +106,23 @@ fn reconnect(shared: &Shared, open: &impl Fn() -> io::Result<ControlStream>) {
             if shared.stopped.load(Ordering::Acquire) {
                 break;
             }
+            failures = 0;
             shared.status.store(mode, Ordering::Release);
             send_events(shared, stream, grant);
+        } else {
+            failures = failures.saturating_add(1);
         }
+        let unavailable = failures >= 3;
         let mut queue = shared.queue.lock().unwrap();
-        shared.status.store(-1, Ordering::Release);
+        shared
+            .status
+            .store(if unavailable { -2 } else { -1 }, Ordering::Release);
         *queue = InputQueue::default();
         let _ = shared
             .wake
-            .wait_timeout_while(queue, RETRY, |_| !shared.stopped.load(Ordering::Acquire))
+            .wait_timeout_while(queue, if unavailable { SLOW_RETRY } else { RETRY }, |_| {
+                !shared.stopped.load(Ordering::Acquire)
+            })
             .unwrap();
     }
 }
