@@ -39,6 +39,7 @@ pub fn run() -> Result<()> {
         });
     let paste_target = Rc::downgrade(&dashboard);
     let enter_handlers = [
+        style::bind_viewport(&dashboard.viewport.handle)?,
         style::bind_enter(&dashboard.entered.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.name.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.list.handle, &dashboard.join)?,
@@ -88,7 +89,6 @@ struct Dashboard {
     new_tab: nwg::Button,
     session_tab: nwg::Button,
     session_address: nwg::Label,
-    session_favorite: nwg::Button,
     session_scale: nwg::Button,
     session_test: nwg::Button,
     session_control: nwg::Button,
@@ -102,17 +102,15 @@ struct Dashboard {
     visible_devices: RefCell<Vec<usize>>,
     favorites_only: Rc<Cell<bool>>,
     recent: nwg::Button,
-    favorites: nwg::Button,
     grid: nwg::Button,
     compact: nwg::Button,
     rows: nwg::Button,
-    favorite: nwg::Button,
     updates: UpdatePanel,
     empty_list: nwg::Label,
-    library_title: nwg::Label,
     empty_title: nwg::Label,
     library_surface: Rc<Cell<LibrarySurface>>,
     share_state: nwg::Label,
+    share_fonts: [nwg::Font; 2],
     join: nwg::Button,
     forget: nwg::Button,
     entered: nwg::TextInput,
@@ -150,13 +148,15 @@ impl Dashboard {
             .flags(nwg::WindowFlags::MAIN_WINDOW)
             .build(&mut window)?;
 
-        let heading = font("Segoe UI", 33, 400)?;
+        let heading = font("Segoe UI", 20, 400)?;
         let section = font("Segoe UI", 20, 600)?;
-        let body = font("Segoe UI", 21, 400)?;
-        let strong = font("Segoe UI", 20, 400)?;
-        let address = font("Segoe UI", 64, 600)?;
-        let glyph = font("Segoe UI Symbol", 21, 400)?;
-        let category = font("Segoe UI", 25, 400)?;
+        let body = font("Segoe UI", 14, 400)?;
+        let strong = font("Segoe UI", 14, 600)?;
+        let address = font("Segoe UI", 44, 700)?;
+        let compact_address = font("Segoe UI", 38, 700)?;
+        let glyph = font("Segoe UI Symbol", 16, 400)?;
+        let category = font("Segoe UI", 16, 700)?;
+        let brand = font("Segoe UI", 14, 700)?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
         let favorites_only = Rc::new(Cell::new(false));
@@ -164,17 +164,15 @@ impl Dashboard {
             icon(include_bytes!("../assets/windows/onedesk.ico"), 40)?,
             library_surface.clone(),
             session_page.clone(),
-            favorites_only.clone(),
         );
         use ButtonTone::{Quiet, Secondary};
         use LabelTone::{Accent, FooterText, LocalMuted, LocalText, ToolbarText};
         use Slot::*;
         let mut label = |text, slot, font, tone| label(&window, &mut theme, text, slot, font, tone);
-        let mut chrome_labels = vec![label("OneDesk", Brand, &section, ToolbarText)?];
+        let mut chrome_labels = vec![label("OneDesk", Brand, &brand, ToolbarText)?];
         let labels = vec![label("Este dispositivo", LocalTitle, &heading, LocalText)?];
         let session_address = label("", SessionAddress, &body, LabelTone::ConnectionText)?;
         let share_state = label("", ShareStateText, &address, Accent)?;
-        let library_title = label("Sessões recentes", LibraryTitle, &body, LocalMuted)?;
         let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
         let empty_list = label("", Slot::Empty, &body, LocalMuted)?;
         let status = label(HOME_STATUS, Status, &body, FooterText)?;
@@ -227,11 +225,10 @@ impl Dashboard {
             ButtonTone::Close,
         )?;
         let connect = button(&window, &mut theme, "Conectar", Connect, &glyph, Quiet)?;
-        let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &strong, tone);
+        let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &body, tone);
         let home_tab = button("Nova sessão", HomeTab, Secondary)?;
         let new_tab = button("Inserir novo endereço", NewTab, Quiet)?;
         let session_tab = button("Sessão", SessionTab, Quiet)?;
-        let session_favorite = button("Favoritar sessão", SessionFavorite, Quiet)?;
         let session_control = button("Alternar controle remoto (F6)", SessionControl, Quiet)?;
         let session_folder = button("Abrir pasta dos relatórios (F9)", SessionFolder, Quiet)?;
         let session_scale = button("Ajustar tela à janela", SessionScale, Quiet)?;
@@ -247,7 +244,6 @@ impl Dashboard {
         let grid = button("Grade", Grid, Quiet)?;
         let compact = button("Grade compacta", Compact, Quiet)?;
         let rows = button("Lista", Rows, Quiet)?;
-        let favorite = button("Favoritar", Favorite, Quiet)?;
         let recent = self::button(
             &window,
             &mut theme,
@@ -256,15 +252,14 @@ impl Dashboard {
             &category,
             Quiet,
         )?;
-        let favorites = self::button(
+        let copy = self::button(
             &window,
             &mut theme,
-            "Favoritos",
-            Favorites,
-            &category,
-            Quiet,
+            "Convidar",
+            Copy,
+            &body,
+            ButtonTone::Outline,
         )?;
-        let copy = self::button(&window, &mut theme, "Convidar", Copy, &category, Secondary)?;
         let mut viewport = nwg::Frame::default();
         nwg::Frame::builder()
             .parent(&window)
@@ -287,7 +282,7 @@ impl Dashboard {
             .build(&mut list)?;
         style::share_image_lists(&list);
         style::prepare_device_list(&list.handle);
-        let device_icons = [device_tiles()?, device_icons(20)?];
+        let device_icons = [device_tiles(&list.handle)?, device_icons(20)?];
         list.set_image_list(Some(&device_icons[0]), nwg::ListViewImageListType::Normal);
         list.set_image_list(Some(&device_icons[1]), nwg::ListViewImageListType::Small);
         style::space_device_tiles(&list);
@@ -326,7 +321,6 @@ impl Dashboard {
             new_tab,
             session_tab,
             session_address,
-            session_favorite,
             session_control,
             session_folder,
             session_scale,
@@ -344,22 +338,20 @@ impl Dashboard {
             visible_devices: RefCell::new(Vec::new()),
             favorites_only,
             recent,
-            favorites,
             grid,
             compact,
             rows,
-            favorite,
             updates,
             empty_list,
-            library_title,
             empty_title,
             library_surface,
             share_state,
+            share_fonts: [address, compact_address],
             status,
             notice,
             _chrome_labels: chrome_labels,
             home_labels: labels,
-            _fonts: [heading, section, body, strong, address, glyph, category],
+            _fonts: [heading, section, body, strong, glyph, category, brand],
             vault,
             devices: RefCell::new(devices),
             outgoing: RefCell::new(None),
@@ -440,10 +432,6 @@ impl Dashboard {
                     "Ajustar tela à janela"
                 });
             }
-        } else if handle == self.session_favorite.handle {
-            if let Some(index) = self.session_device() {
-                self.toggle_favorite(index);
-            }
         } else if [
             &self.session_test,
             &self.session_control,
@@ -470,9 +458,10 @@ impl Dashboard {
                 "Este dispositivo",
                 "O endereço identifica este computador. Para autorizar o acesso, copie o convite completo em Convidar e envie-o em particular.",
             );
-        } else if handle == self.recent.handle || handle == self.favorites.handle {
-            self.favorites_only.set(handle == self.favorites.handle);
-            self.refresh_list();
+        } else if handle == self.recent.handle {
+            if self.favorites_only.replace(false) {
+                self.refresh_list();
+            }
         } else if [&self.grid, &self.compact, &self.rows]
             .iter()
             .any(|button| handle == button.handle)
@@ -490,10 +479,6 @@ impl Dashboard {
             }
             self.list.set_column_width(0, -2);
             self.refresh_library_visibility();
-        } else if handle == self.favorite.handle {
-            if let Some(index) = self.selected_device() {
-                self.toggle_favorite(index);
-            }
         } else if handle == self.paste.handle {
             let invitation = nwg::Clipboard::data_text(&self.window).and_then(extract_invite);
             match invitation {
@@ -560,10 +545,25 @@ impl Dashboard {
 
     fn open_menu(&self) {
         use menu::Action;
+        let favorite_device = if self.session_page.get() {
+            self.session_device()
+        } else if self.viewer.borrow().is_none() {
+            self.selected_device()
+        } else {
+            None
+        };
+        let favorite = favorite_device.and_then(|index| {
+            self.devices
+                .borrow()
+                .get(index)
+                .map(|device| device.favorite)
+        });
         let Some(action) = menu::choose(
             self.window.handle.hwnd().unwrap().cast(),
             self.updates.trigger().handle.hwnd().unwrap().cast(),
             self.reset.enabled(),
+            self.favorites_only.get(),
+            favorite,
         ) else {
             return;
         };
@@ -583,6 +583,18 @@ impl Dashboard {
                 self.set_session_page(false);
                 self.favorites_only.set(false);
                 self.refresh_list();
+            }
+            Action::ShowFavorites | Action::ShowAll => {
+                self.updates.hide();
+                self.set_session_page(false);
+                self.favorites_only
+                    .set(matches!(action, Action::ShowFavorites));
+                self.refresh_list();
+            }
+            Action::AddFavorite | Action::RemoveFavorite => {
+                if let Some(index) = favorite_device {
+                    self.toggle_favorite(index);
+                }
             }
             Action::Name => {
                 self.updates.hide();
@@ -923,20 +935,16 @@ impl Dashboard {
         } else {
             LibrarySurface::Devices
         });
-        self.library_title.set_visible(visible);
-        for button in [&self.recent, &self.favorites] {
-            button.set_visible(visible);
-            style::invalidate_control(&button.handle);
-        }
+        self.recent.set_visible(visible);
+        self.recent.set_text(if self.favorites_only.get() {
+            "Sessões recentes · favoritos"
+        } else {
+            "Sessões recentes"
+        });
         for button in [&self.grid, &self.compact, &self.rows] {
             button.set_visible(visible);
         }
         self.refresh_device_actions(visible);
-        self.library_title.set_text(if self.favorites_only.get() {
-            "Favoritos"
-        } else {
-            "Sessões recentes"
-        });
         self.list.set_visible(visible && !empty);
         if visible && !empty {
             style::color_device_list(&self.list.handle);
@@ -980,7 +988,6 @@ impl Dashboard {
         self.paste.set_visible(home);
         self.connect.set_visible(home);
         for button in [
-            &self.session_favorite,
             &self.session_scale,
             &self.session_test,
             &self.session_control,
@@ -993,15 +1000,6 @@ impl Dashboard {
         self.session_tab.set_visible(viewing);
         if viewing {
             self.session_tab.set_text(&self.session_caption.borrow());
-            let index = self.session_device();
-            self.session_favorite.set_enabled(index.is_some());
-            self.session_favorite.set_text(
-                if index.is_some_and(|index| self.devices.borrow()[index].favorite) {
-                    "Remover sessão dos favoritos"
-                } else {
-                    "Favoritar sessão"
-                },
-            );
         }
         self.session_tab.set_enabled(viewing);
         self.paste.set_enabled(!viewing);
@@ -1014,32 +1012,20 @@ impl Dashboard {
         self.stop.set_visible(home && self.incoming.get());
         self.copy.set_enabled(invite_ready);
         self.control.set_enabled(self.incoming.get());
-        self.favorite.set_enabled(!viewing && selected.is_some());
-        self.favorite.set_text(
-            if selected.is_some_and(|index| {
-                self.devices
-                    .borrow()
-                    .get(index)
-                    .is_some_and(|device| device.favorite)
-            }) {
-                "Remover favorito"
-            } else {
-                "Favoritar"
-            },
-        );
         self.updates.refresh(self.session_active());
         let address = self.outgoing.borrow().as_deref().and_then(device_address);
-        self.share_state
-            .set_text(
-                address
-                    .as_deref()
-                    .unwrap_or(if sharing { "—" } else { "Indisponível" }),
-            );
+        let text = address
+            .as_deref()
+            .unwrap_or(if sharing { "—" } else { "Indisponível" });
+        if self.share_state.text() != text {
+            let [regular, compact] = &self.share_fonts;
+            style::set_fitted_label(&self.share_state, text, regular, compact);
+        }
     }
 
     fn refresh_device_actions(&self, visible: bool) {
         let selected = visible && self.selected_device().is_some();
-        for button in [&self.join, &self.favorite, &self.forget] {
+        for button in [&self.join, &self.forget] {
             button.set_visible(selected);
         }
     }
@@ -1169,15 +1155,16 @@ fn device_icons(size: i32) -> Result<nwg::ImageList> {
     Ok(images)
 }
 
-fn device_tiles() -> Result<nwg::ImageList> {
-    let mut tile = nwg::Bitmap::default();
-    nwg::Bitmap::builder()
-        .source_bin(Some(include_bytes!("../assets/windows/device-tile.png")))
-        .strict(true)
-        .build(&mut tile)?;
+fn device_tiles(handle: &nwg::ControlHandle) -> Result<nwg::ImageList> {
+    let (width, height) = style::device_tile_size(handle);
+    let decoder = nwg::ImageDecoder::new()?;
+    let art = decoder.from_stream(include_bytes!("../assets/windows/device-tile.png"))?;
+    let tile = decoder
+        .resize_image(&art.frame(0)?, [width as u32, height as u32])?
+        .as_bitmap()?;
     let mut images = nwg::ImageList::default();
     nwg::ImageList::builder()
-        .size((292, 224))
+        .size((width, height))
         .initial(1)
         .build(&mut images)?;
     if images.add_bitmap(&tile) < 0 {
@@ -1194,7 +1181,7 @@ fn font(family: &str, size: u32, weight: u32) -> Result<nwg::Font> {
     let mut font = nwg::Font::default();
     nwg::Font::builder()
         .family(family)
-        .size(size)
+        .size_absolute(size)
         .weight(weight)
         .build(&mut font)?;
     Ok(font)

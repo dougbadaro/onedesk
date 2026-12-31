@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use native_windows_gui as nwg;
 use onedesk::session::Result;
 
-use super::style::{ButtonTone, LabelTone, Theme};
+use super::style::{self, ButtonTone, LabelTone, Theme};
 use super::{Slot, button, label};
 use crate::updates::{self, State, Updates};
 
@@ -37,7 +37,7 @@ impl UpdatePanel {
             "Menu",
             Slot::Updates,
             strong,
-            ButtonTone::Secondary,
+            ButtonTone::Quiet,
         )?;
         let heading = label(
             window,
@@ -45,7 +45,7 @@ impl UpdatePanel {
             "Atualizações",
             Slot::UpdateTitle,
             section,
-            LabelTone::LocalText,
+            LabelTone::PanelText,
         )?;
         let versions = label(
             window,
@@ -53,7 +53,7 @@ impl UpdatePanel {
             "",
             Slot::UpdateVersions,
             body,
-            LabelTone::LocalMuted,
+            LabelTone::PanelMuted,
         )?;
         let status = label(
             window,
@@ -61,7 +61,7 @@ impl UpdatePanel {
             "",
             Slot::UpdateState,
             strong,
-            LabelTone::LocalText,
+            LabelTone::PanelText,
         )?;
         let hint = label(
             window,
@@ -69,7 +69,7 @@ impl UpdatePanel {
             "",
             Slot::UpdateHint,
             body,
-            LabelTone::LocalMuted,
+            LabelTone::PanelMuted,
         )?;
         let later = button(
             window,
@@ -101,6 +101,7 @@ impl UpdatePanel {
             .range(0..100)
             .build(&mut progress)?;
         theme.place(&progress.handle, Slot::UpdateProgress);
+        style::color_update_progress(&progress.handle);
         let panel = Self {
             heading,
             versions,

@@ -16,12 +16,20 @@ pub(super) enum Action {
     Help,
     About,
     Exit,
+    ShowFavorites,
+    ShowAll,
+    AddFavorite,
+    RemoveFavorite,
 }
 
-const ITEMS: [(Action, &str, &str); 8] = [
+const ITEMS: [(Action, &str, &str); 12] = [
     (Action::Updates, "⚙", "Atualizações"),
     (Action::Revoke, "⚿", "Revogar convites anteriores…"),
     (Action::Devices, "▤", "Catálogo de endereços"),
+    (Action::ShowFavorites, "☆", "Mostrar favoritos"),
+    (Action::ShowAll, "▤", "Mostrar todas as sessões"),
+    (Action::AddFavorite, "☆", "Favoritar computador"),
+    (Action::RemoveFavorite, "★", "Remover dos favoritos"),
     (Action::Name, "✎", "Nome para salvar…"),
     (Action::Diagnostics, "▥", "Diagnóstico da atualização"),
     (Action::Help, "ⓘ", "Ajuda"),
@@ -29,7 +37,13 @@ const ITEMS: [(Action, &str, &str); 8] = [
     (Action::Exit, "×", "Finalizar"),
 ];
 
-pub(super) fn choose(owner: HWND, anchor: HWND, can_revoke: bool) -> Option<Action> {
+pub(super) fn choose(
+    owner: HWND,
+    anchor: HWND,
+    can_revoke: bool,
+    favorites_only: bool,
+    favorite: Option<bool>,
+) -> Option<Action> {
     let mut rect = RECT::default();
     unsafe {
         if GetWindowRect(anchor, &mut rect) == 0 {
@@ -48,6 +62,15 @@ pub(super) fn choose(owner: HWND, anchor: HWND, can_revoke: bool) -> Option<Acti
         };
         SetMenuInfo(menu, &appearance);
         for (action, _, text) in ITEMS {
+            if match action {
+                Action::ShowFavorites => favorites_only,
+                Action::ShowAll => !favorites_only,
+                Action::AddFavorite => favorite != Some(false),
+                Action::RemoveFavorite => favorite != Some(true),
+                _ => false,
+            } {
+                continue;
+            }
             if matches!(action, Action::Exit) {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
@@ -87,8 +110,8 @@ pub(super) fn choose(owner: HWND, anchor: HWND, can_revoke: bool) -> Option<Acti
 
 pub(super) fn measure(owner: HWND, item: &mut MEASUREITEMSTRUCT) {
     let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
-    item.itemWidth = 392 * dpi / 96;
-    item.itemHeight = 37 * dpi / 96;
+    item.itemWidth = 326 * dpi / 96;
+    item.itemHeight = 30 * dpi / 96;
 }
 
 pub(super) fn draw(owner: HWND, item: &DRAWITEMSTRUCT) {
@@ -125,7 +148,7 @@ pub(super) fn draw(owner: HWND, item: &DRAWITEMSTRUCT) {
         SetTextColor(dc, color);
         SetBkMode(dc, TRANSPARENT as i32);
         let font = CreateFontW(
-            -pixels(18),
+            -pixels(14),
             0,
             0,
             0,
@@ -143,7 +166,7 @@ pub(super) fn draw(owner: HWND, item: &DRAWITEMSTRUCT) {
         if !font.is_null() {
             SelectObject(dc, font.cast());
         }
-        for (offset, text) in [(10, icon), (38, label)] {
+        for (offset, text) in [(10, icon), (31, label)] {
             let mut rect = item.rcItem;
             rect.left += pixels(offset);
             rect.right -= pixels(10);

@@ -1,12 +1,15 @@
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::{ACCENT, ChromeIcon, TEXT, rgb};
 
 pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
     let list = draw.hdr.hwndFrom;
+    let dpi = unsafe { GetDpiForWindow(list) }.max(96) as i32;
+    let pixels = |size| (size * dpi + 48) / 96;
     if unsafe { GetWindowLongPtrW(list, GWL_STYLE) } as u32 & LVS_TYPEMASK != LVS_ICON {
         return None;
     }
@@ -63,14 +66,14 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
         ImageList_Draw(images as HIMAGELIST, 0, dc, icon.left, icon.top, ILD_NORMAL);
         let brush = GetStockObject(DC_BRUSH).cast();
         let mut caption = RECT {
-            top: icon.bottom - 37,
+            top: icon.bottom - pixels(32),
             ..icon
         };
         SetDCBrushColor(dc, rgb(20, 20, 20));
         FillRect(dc, &caption, brush);
         SetDCBrushColor(dc, if selected { ACCENT } else { rgb(105, 113, 121) });
         let line = RECT {
-            top: icon.bottom - 2,
+            top: icon.bottom - pixels(2),
             ..icon
         };
         FillRect(dc, &line, brush);
@@ -78,7 +81,7 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
             FrameRect(dc, &icon, brush);
         }
         let font = CreateFontW(
-            -16,
+            -pixels(14),
             0,
             0,
             0,
@@ -98,15 +101,22 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
         }
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, TEXT);
-        ChromeIcon::Monitor.draw(dc, caption.left + 17, caption.top + 17, 108, TEXT, false);
-        caption.left += 34;
-        caption.right -= 8;
+        ChromeIcon::Monitor.draw(
+            dc,
+            caption.left + pixels(18),
+            caption.top + pixels(16),
+            dpi,
+            TEXT,
+            false,
+        );
+        caption.left += pixels(37);
+        caption.right -= pixels(8);
         let offset = if title.starts_with(&[0x2605, 32]) {
             let mut star = RECT {
-                left: icon.right - 31,
-                top: icon.top + 10,
-                right: icon.right - 8,
-                bottom: icon.top + 32,
+                left: icon.right - pixels(31),
+                top: icon.top + pixels(10),
+                right: icon.right - pixels(8),
+                bottom: icon.top + pixels(32),
             };
             DrawTextW(
                 dc,

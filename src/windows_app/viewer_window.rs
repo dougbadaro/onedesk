@@ -287,9 +287,7 @@ fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool, enlarge: bool) 
     }
     if clear || frame.is_none() {
         unsafe {
-            let brush = GetStockObject(DC_BRUSH).cast();
-            SetDCBrushColor(dc, 0x001b1b1b);
-            FillRect(dc, &rect, brush);
+            FillRect(dc, &rect, GetStockObject(BLACK_BRUSH).cast());
         }
     }
     let Some(frame) = frame else { return };
