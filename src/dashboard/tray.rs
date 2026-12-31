@@ -5,11 +5,11 @@ use std::thread;
 use std::time::Duration;
 
 use native_windows_gui as nwg;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
-use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT,
-    NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+use winapi::um::shellapi::{
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
+    NIN_KEYSELECT, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, EnumWindows, GetCursorPos,
     GetPropW, GetWindowThreadProcessId, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW,
@@ -21,7 +21,6 @@ use windows_sys::core::w;
 
 const PROPERTY: *const u16 = w!("OneDesk.DougBadaro.Dashboard");
 const SHOW_WINDOW: *const u16 = w!("OneDesk.DougBadaro.ShowDashboard");
-const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 pub(super) const CALLBACK: u32 = WM_APP + 60;
 
 #[derive(Clone, Copy)]
@@ -66,17 +65,20 @@ impl Tray {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_SHOWTIP | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
         data.hIcon = self.icon.handle.cast();
-        let tip = "OneDesk · acesso remoto".encode_utf16();
-        for (out, unit) in data.szTip.iter_mut().zip(tip) {
+        let mut tip = [0; 128];
+        for (out, unit) in tip.iter_mut().zip("OneDesk · acesso remoto".encode_utf16()) {
             *out = unit;
         }
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
+        data.szTip = tip;
+        if unsafe { Shell_NotifyIconW(NIM_ADD, &mut data) } == 0 {
             return false;
         }
         self.installed.set(true);
-        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let mut version = data.u;
+        unsafe { *version.uVersion_mut() = NOTIFYICON_VERSION_4 };
+        data.u = version;
         self.version_four
-            .set(unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) } != 0);
+            .set(unsafe { Shell_NotifyIconW(NIM_SETVERSION, &mut data) } != 0);
         true
     }
 
@@ -143,12 +145,11 @@ impl Tray {
     }
 
     fn icon_data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            ..Default::default()
-        }
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = self.hwnd.cast();
+        data.uID = 1;
+        data
     }
 }
 
@@ -156,7 +157,7 @@ impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
             if self.installed.get() {
-                Shell_NotifyIconW(NIM_DELETE, &self.icon_data());
+                Shell_NotifyIconW(NIM_DELETE, &mut self.icon_data());
             }
             RemovePropW(self.hwnd, PROPERTY);
         }
