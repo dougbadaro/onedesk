@@ -16,7 +16,6 @@ pub(super) struct UpdatePanel {
     trigger: nwg::Button,
     later: nwg::Button,
     action: nwg::Button,
-    diagnostic: nwg::Button,
     open: Cell<bool>,
     install_failed: Cell<bool>,
     updates: RefCell<Updates>,
@@ -87,14 +86,6 @@ impl UpdatePanel {
             strong,
             ButtonTone::Primary,
         )?;
-        let diagnostic = button(
-            window,
-            theme,
-            "Diagnóstico",
-            Slot::UpdateDiagnostic,
-            strong,
-            ButtonTone::Secondary,
-        )?;
         let mut progress = nwg::ProgressBar::default();
         nwg::ProgressBar::builder()
             .parent(window)
@@ -111,7 +102,6 @@ impl UpdatePanel {
             trigger,
             later,
             action,
-            diagnostic,
             open: Cell::new(false),
             install_failed: Cell::new(false),
             updates: RefCell::new(Updates::new(notice)),
@@ -150,17 +140,12 @@ impl UpdatePanel {
         }
         self.later.set_visible(visible);
         self.action.set_visible(visible);
-        self.diagnostic.set_visible(visible);
         if !visible {
             self.progress.set_visible(false);
         }
     }
 
     pub(super) fn action_clicked(&self, handle: nwg::ControlHandle, session_active: bool) -> bool {
-        if handle == self.diagnostic.handle {
-            self.diagnose();
-            return false;
-        }
         if handle != self.action.handle {
             return false;
         }
@@ -184,14 +169,6 @@ impl UpdatePanel {
         drop(updates);
         self.refresh(session_active);
         false
-    }
-
-    pub(super) fn diagnose(&self) {
-        self.hint.set_text(if updates::diagnose().is_ok() {
-            "Consultando as duas fontes. A pasta do relatório foi aberta."
-        } else {
-            "Não foi possível abrir o relatório."
-        });
     }
 
     pub(super) fn poll(&self, session_active: bool) {

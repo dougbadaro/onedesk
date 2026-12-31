@@ -2,13 +2,12 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JIntArray, JObject, JString, JValue};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use onedesk::control_wire::Event;
-use onedesk::internet::{Internet, InternetStream, Latency};
+use onedesk::internet::{Internet, InternetStream};
 use onedesk::protocol;
 use onedesk::session::Result;
 mod control;
@@ -20,7 +19,6 @@ struct Session {
     stream: Mutex<InternetStream>,
     close: Mutex<Option<Close>>,
     internet: Internet,
-    latency: Latency,
     send_profile: SendProfile,
     native: Mutex<protocol::NativeDecoder>,
     control: control::Control,
@@ -48,7 +46,6 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
         internet.connect(&invite)?
     };
     let close = Box::new(stream.closer());
-    let latency = stream.watch_latency();
     let send_profile = Box::new(stream.profile_sender());
     let control = control::Control::start(stream.control_channel(true));
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
@@ -58,7 +55,6 @@ fn open(env: &mut JNIEnv<'_>, invite: &JString<'_>, saved: bool) -> Result<jlong
             stream: Mutex::new(stream),
             close: Mutex::new(Some(close)),
             internet,
-            latency,
             send_profile,
             native: Mutex::new(protocol::NativeDecoder::default()),
             control,
@@ -219,12 +215,7 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeRelease
     }
 }
 
-fn receive(
-    env: &mut JNIEnv<'_>,
-    handle: jlong,
-    screen: &JObject<'_>,
-    reporting: bool,
-) -> Result<()> {
+fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<()> {
     let session = SESSIONS
         .lock()
         .unwrap()
@@ -233,10 +224,9 @@ fn receive(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "A sessão foi encerrada."))?;
     let mut stream = session.stream.lock().unwrap();
     let mut decoder = session.native.lock().unwrap();
-    let (received, read_time) = loop {
-        let started = Instant::now();
+    let received = loop {
         match protocol::read_viewer_frame(&mut *stream, &mut decoder) {
-            Ok(Some(frame)) => break (frame, started.elapsed()),
+            Ok(Some(frame)) => break frame,
             Ok(None) => continue,
             Err(error) => {
                 protocol::acknowledge_capture_error(&mut *stream, &error);
@@ -245,13 +235,6 @@ fn receive(
         }
     };
     let frame = received.frame;
-    let kind = if received.native_full {
-        1
-    } else if received.native_tiles.is_some() {
-        2
-    } else {
-        0
-    };
     let colors: Vec<i32> = frame
         .pixels
         .iter()
@@ -259,44 +242,17 @@ fn receive(
         .collect();
     let pixels = env.new_int_array(colors.len() as i32)?;
     env.set_int_array_region(&pixels, 0, &colors)?;
-    let route = match stream.is_direct() {
-        Some(true) => 1,
-        Some(false) => 2,
-        None => 0,
-    };
     env.call_method(
         screen,
         "drawFrame",
-        "([IIIII)V",
+        "([III)V",
         &[
             JValue::Object(pixels.as_ref()),
             JValue::Int(frame.width as i32),
             JValue::Int(frame.height as i32),
-            JValue::Int(route),
-            JValue::Int(kind),
         ],
     )?;
     protocol::write_ack(&mut *stream, frame.sequence)?;
-    if reporting {
-        let micros =
-            |duration: std::time::Duration| i32::try_from(duration.as_micros()).unwrap_or(i32::MAX);
-        env.call_method(
-            screen,
-            "recordFrame",
-            "(IIIIIIIII)V",
-            &[
-                JValue::Int(frame.sequence as i32),
-                JValue::Int(frame.width as i32),
-                JValue::Int(frame.height as i32),
-                JValue::Int(route),
-                JValue::Int(kind),
-                JValue::Int(received.wire_bytes as i32),
-                JValue::Int(received.native_tiles.map_or(-1, |count| count as i32)),
-                JValue::Int(micros(read_time)),
-                JValue::Int(micros(received.decode_time)),
-            ],
-        )?;
-    }
     Ok(())
 }
 
@@ -325,41 +281,9 @@ pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeReceive
     _class: JClass<'_>,
     handle: jlong,
     screen: JObject<'_>,
-    reporting: jboolean,
 ) {
-    if let Err(error) = receive(&mut env, handle, &screen, reporting != 0) {
+    if let Err(error) = receive(&mut env, handle, &screen) {
         throw_io(&mut env, error.as_ref());
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dougbadaro_onedesk_SessionActivity_nativeLatency(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    output: JIntArray<'_>,
-) -> jboolean {
-    let session = SESSIONS.lock().unwrap().get(&handle).cloned();
-    let Some(reading) = session.and_then(|session| session.latency.reading()) else {
-        return 0;
-    };
-    let values = [
-        reading.millis as i32,
-        reading.preparation_millis.map_or(-1, |value| value as i32),
-        reading.rtt_millis.map_or(-1, |value| value as i32),
-        reading.sequence as i32,
-        reading
-            .window
-            .map_or(-1, |window| window.median_millis as i32),
-        reading.window.map_or(-1, |window| window.p95_millis as i32),
-        reading.window.map_or(0, |window| window.frames as i32),
-    ];
-    match env.set_int_array_region(&output, 0, &values) {
-        Ok(()) => 1,
-        Err(error) => {
-            throw_io(&mut env, &error);
-            0
-        }
     }
 }
 

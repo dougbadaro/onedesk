@@ -56,9 +56,9 @@ const FIELD: COLORREF = rgb(20, 20, 20);
 const TEXT: COLORREF = rgb(245, 245, 245);
 const MUTED: COLORREF = rgb(165, 165, 165);
 const BORDER: COLORREF = rgb(74, 74, 74);
-const PRIMARY: COLORREF = rgb(214, 55, 48);
-const ACCENT: COLORREF = rgb(238, 76, 71);
-const BANNER: COLORREF = rgb(250, 56, 48);
+const PRIMARY: COLORREF = rgb(103, 70, 181);
+const ACCENT: COLORREF = rgb(213, 202, 255);
+const BANNER: COLORREF = rgb(73, 52, 120);
 const TINT: COLORREF = rgb(52, 52, 52);
 
 pub(super) fn menu_color(system: i32, color: COLORREF) -> COLORREF {
@@ -73,6 +73,7 @@ pub(super) fn menu_color(system: i32, color: COLORREF) -> COLORREF {
 pub(super) enum LabelTone {
     ToolbarText,
     ConnectionText,
+    SessionText,
     LocalText,
     LocalMuted,
     PanelText,
@@ -89,7 +90,6 @@ pub(super) enum ButtonTone {
     Tab(bool),
     LibraryHeading,
     Close,
-    Outline,
 }
 
 #[derive(Clone, Copy)]
@@ -107,8 +107,10 @@ pub(super) struct Theme {
     toolbar: Brush,
     library: Rc<Cell<LibrarySurface>>,
     session_page: Rc<Cell<bool>>,
+    share_availability: Rc<Cell<Option<bool>>>,
     panel: Brush,
     field: Brush,
+    viewport: Brush,
     banner: Brush,
     mark: nwg::Icon,
 }
@@ -118,6 +120,7 @@ impl Theme {
         mark: nwg::Icon,
         library: Rc<Cell<LibrarySurface>>,
         session_page: Rc<Cell<bool>>,
+        share_availability: Rc<Cell<Option<bool>>>,
     ) -> Self {
         Self {
             controls: Vec::new(),
@@ -127,8 +130,10 @@ impl Theme {
             toolbar: Brush::new(TOOLBAR),
             library,
             session_page,
+            share_availability,
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
+            viewport: Brush::new(rgb(0, 0, 0)),
             banner: Brush::new(BANNER),
             mark,
         }
@@ -239,13 +244,9 @@ impl Theme {
                             ) => (*tone, TOOLBAR),
                             Some(Slot::Updates) => (*tone, TOOLBAR),
                             Some(Slot::Paste | Slot::Connect) => (*tone, FIELD),
-                            Some(
-                                Slot::SessionScale
-                                | Slot::SessionTest
-                                | Slot::SessionControl
-                                | Slot::SessionFolder
-                                | Slot::StopViewing,
-                            ) => (*tone, FIELD),
+                            Some(Slot::SessionScale | Slot::SessionControl | Slot::StopViewing) => {
+                                (*tone, FIELD)
+                            }
                             Some(Slot::Recent) => (ButtonTone::LibraryHeading, BACKGROUND),
                             Some(
                                 Slot::Grid
@@ -253,8 +254,7 @@ impl Theme {
                                 | Slot::Rows
                                 | Slot::Revoke
                                 | Slot::Copy
-                                | Slot::LocalInfo
-                                | Slot::Control,
+                                | Slot::LocalInfo,
                             ) => (*tone, BACKGROUND),
                             _ => (*tone, PANEL),
                         };
@@ -264,7 +264,6 @@ impl Theme {
                             Some(Slot::Maximize) => Some("□"),
                             Some(Slot::Close) => Some("×"),
                             Some(Slot::Paste) => Some("⇥"),
-                            Some(Slot::Connect) => Some("→"),
                             Some(Slot::Updates) => Some("☰"),
                             Some(Slot::Grid) => Some("▦"),
                             Some(Slot::Compact) => Some("⠿"),
@@ -272,9 +271,7 @@ impl Theme {
                             Some(Slot::HomeTab) if self.session_page.get() => Some("▣+"),
                             Some(Slot::NewTab) => Some("▣+"),
                             Some(Slot::SessionScale) => Some("▣"),
-                            Some(Slot::SessionTest) => Some("◷"),
                             Some(Slot::SessionControl) => Some("⌨"),
-                            Some(Slot::SessionFolder) => Some("▤"),
                             Some(Slot::StopViewing) => Some("×"),
                             Some(Slot::Revoke) => Some("▣"),
                             Some(Slot::LocalInfo) => Some("ⓘ"),
@@ -415,7 +412,9 @@ impl Theme {
             FillRect(dc, &metrics.client, self.canvas.handle);
             FillRect(dc, &metrics.rect(Slot::Toolbar), self.toolbar.handle);
             FillRect(dc, &metrics.rect(Slot::ConnectionBar), self.field.handle);
-            FillRect(dc, &metrics.rect(Slot::Footer), self.banner.handle);
+            if self.session_page.get() {
+                FillRect(dc, &metrics.rect(Slot::Viewport), self.viewport.handle);
+            }
             let mut lower_edge = metrics.client;
             lower_edge.top = (lower_edge.bottom - metrics.pixels(2)).max(0);
             FillRect(dc, &lower_edge, self.banner.handle);
@@ -455,13 +454,17 @@ impl Theme {
                 DI_NORMAL,
             );
         }
-        let green = rgb(22, 158, 63);
+        let (color, symbol) = match (self.session_page.get(), self.share_availability.get()) {
+            (true, _) | (false, Some(true)) => (rgb(22, 158, 63), windows_sys::w!("✓")),
+            (false, Some(false)) => (PRIMARY, windows_sys::w!("!")),
+            (false, None) => (BORDER, windows_sys::w!("·")),
+        };
         rounded_surface(
             dc,
             &metrics.rect(Slot::StatusDot),
             metrics.pixels(15),
-            green,
-            green,
+            color,
+            color,
         );
         let mut dot = metrics.rect(Slot::StatusDot);
         dot.top -= metrics.pixels(1);
@@ -472,7 +475,7 @@ impl Theme {
                 SetTextColor(dc, TEXT);
                 DrawTextW(
                     dc,
-                    windows_sys::w!("✓"),
+                    symbol,
                     1,
                     &mut dot,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -505,11 +508,12 @@ impl Theme {
         match tone {
             LabelTone::ToolbarText => (TEXT, &self.toolbar),
             LabelTone::ConnectionText => (TEXT, &self.field),
+            LabelTone::SessionText => (TEXT, &self.viewport),
             LabelTone::LocalText => (TEXT, &self.canvas),
             LabelTone::LocalMuted => (MUTED, &self.canvas),
             LabelTone::PanelText => (TEXT, &self.panel),
             LabelTone::PanelMuted => (MUTED, &self.panel),
-            LabelTone::FooterText => (TEXT, &self.banner),
+            LabelTone::FooterText => (TEXT, &self.canvas),
             LabelTone::Accent => (ACCENT, &self.canvas),
         }
     }
@@ -860,7 +864,7 @@ fn draw_button(
     } else {
         match tone {
             ButtonTone::Primary => {
-                let fill = if pressed { rgb(193, 45, 37) } else { PRIMARY };
+                let fill = if pressed { BANNER } else { PRIMARY };
                 (fill, ACCENT, TEXT)
             }
             ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
@@ -869,7 +873,6 @@ fn draw_button(
             ButtonTone::Tab(false) => (if pressed { PANEL } else { surface }, surface, MUTED),
             ButtonTone::LibraryHeading => (if pressed { PANEL } else { surface }, surface, ACCENT),
             ButtonTone::Close => (if pressed { PRIMARY } else { surface }, surface, TEXT),
-            ButtonTone::Outline => (if pressed { TINT } else { surface }, ACCENT, ACCENT),
         }
     };
     let mut text = [0u16; 128];
@@ -911,8 +914,9 @@ fn draw_button(
         SetBkMode(dc, TRANSPARENT as i32);
         let mut rect = item.rcItem;
         let tab = matches!(slot, Some(Slot::HomeTab | Slot::SessionTab));
-        let invite = matches!(slot, Some(Slot::Copy)) && matches!(tone, ButtonTone::Outline);
-        let leading_icon = (tab && symbol.is_none()) || invite;
+        let invite = matches!(slot, Some(Slot::Copy)) && matches!(tone, ButtonTone::Primary);
+        let leading_icon =
+            (tab && symbol.is_none()) || invite || matches!(slot, Some(Slot::Connect));
         let icon = match slot {
             Some(Slot::HomeTab | Slot::NewTab | Slot::SessionTab | Slot::SessionScale) => {
                 Some(ChromeIcon::Monitor)
@@ -924,8 +928,6 @@ fn draw_button(
             Some(Slot::Compact) => Some(ChromeIcon::Compact),
             Some(Slot::Rows) => Some(ChromeIcon::Rows),
             Some(Slot::SessionControl) => Some(ChromeIcon::Keyboard),
-            Some(Slot::SessionFolder) => Some(ChromeIcon::Folder),
-            Some(Slot::SessionTest) => Some(ChromeIcon::Record),
             Some(Slot::LocalInfo) => Some(ChromeIcon::Info),
             Some(Slot::Copy) if invite => Some(ChromeIcon::Reply),
             Some(Slot::Revoke) => Some(ChromeIcon::Lock),
@@ -989,8 +991,6 @@ enum ChromeIcon {
     Compact,
     Rows,
     Keyboard,
-    Folder,
-    Record,
     Info,
     Reply,
 }
@@ -1017,7 +1017,7 @@ impl ChromeIcon {
                 &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, -1)],
                 &[(0, 2), (0, 5)],
             ],
-            Self::Tiles | Self::Compact | Self::Record => &[],
+            Self::Tiles | Self::Compact => &[],
             Self::Info => &[&[(0, -3), (0, -2)], &[(0, 0), (0, 5)]],
             Self::Reply => &[&[
                 (-8, 5),
@@ -1049,15 +1049,6 @@ impl ChromeIcon {
                 &[(6, 1), (7, 1)],
                 &[(-4, 3), (4, 3)],
             ],
-            Self::Folder => &[&[
-                (-9, -7),
-                (-3, -7),
-                (0, -4),
-                (9, -4),
-                (9, 6),
-                (-9, 6),
-                (-9, -7),
-            ]],
         };
         let additions: &[&[(i32, i32)]] = if plus {
             &[&[(6, 9), (12, 9)], &[(9, 6), (9, 12)]]
@@ -1067,16 +1058,13 @@ impl ChromeIcon {
         unsafe {
             SelectObject(dc, GetStockObject(DC_PEN));
             SetDCPenColor(dc, color);
-            if matches!(
-                self,
-                Self::Tiles | Self::Compact | Self::Record | Self::Info
-            ) {
+            if matches!(self, Self::Tiles | Self::Compact | Self::Info) {
                 SelectObject(
                     dc,
                     GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH),
                 );
             }
-            if matches!(self, Self::Record | Self::Info) {
+            if matches!(self, Self::Info) {
                 let radius = 7 * dpi / 96;
                 windows_sys::Win32::Graphics::Gdi::Ellipse(
                     dc,
@@ -1085,16 +1073,6 @@ impl ChromeIcon {
                     x + radius + 1,
                     y + radius + 1,
                 );
-                if matches!(self, Self::Record) {
-                    let inner = 4 * dpi / 96;
-                    windows_sys::Win32::Graphics::Gdi::Ellipse(
-                        dc,
-                        x - inner,
-                        y - inner,
-                        x + inner + 1,
-                        y + inner + 1,
-                    );
-                }
             }
             if matches!(self, Self::Tiles | Self::Compact) {
                 let rows: &[i32] = if matches!(self, Self::Tiles) {

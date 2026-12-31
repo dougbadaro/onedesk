@@ -48,7 +48,11 @@ pub fn run() -> Result<()> {
             Some("view-online") => view_online(false, None),
             Some("--menu") => menu(),
             Some("--dashboard-host") => dashboard_host(),
-            Some("--control-test-target") => control_view::test_target(),
+            Some("--control-test-target")
+                if std::env::var_os("ONEDESK_INTERNAL_DIAGNOSTICS").is_some() =>
+            {
+                control_view::test_target()
+            }
             _ => Err(USAGE.into()),
         };
     }
@@ -570,6 +574,7 @@ fn display(
     let mut display = Ok(());
     let profile = if network.is_some() { NATIVE_PROFILE } else { 0 };
     let mut last_profile = Instant::now();
+    let internal_diagnostics = std::env::var_os("ONEDESK_INTERNAL_DIAGNOSTICS").is_some();
     let mut report: Option<diagnostics::Report> = None;
     let mut report_label = "";
     let mut previous_caption = None;
@@ -607,10 +612,11 @@ fn display(
                 report_label = " · Falha ao gravar CSV";
             }
         }
-        if window.pressed(Key::F9) && diagnostics::open_directory().is_err() {
+        if internal_diagnostics && window.pressed(Key::F9) && diagnostics::open_directory().is_err()
+        {
             report_label = " · Falha ao abrir a pasta";
         }
-        let toggle = window.pressed(Key::F8);
+        let toggle = internal_diagnostics && window.pressed(Key::F8);
         if report
             .as_ref()
             .is_some_and(|active| active.expired() || toggle)
@@ -638,26 +644,13 @@ fn display(
             report = None;
             report_label = " · Falha ao gravar CSV";
         }
-        let caption_state = (
-            route,
-            displayed.native_tiles.is_some(),
-            displayed.frame.width,
-            displayed.frame.height,
-            reading.map(|value| value.millis),
-            report_label,
-            control.as_ref().map_or("", |control| control.label()),
-        );
+        let caption = control
+            .as_ref()
+            .map_or("Visualizador remoto", |control| control.label());
+        let caption_state = (caption, report_label);
         if previous_caption != Some(caption_state) {
             previous_caption = Some(caption_state);
-            let path = ["Conectado", "Direta", "Relay"][route as usize];
-            let mode = if caption_state.1 { " sem perdas" } else { "" };
-            let elapsed = caption_state
-                .4
-                .map_or_else(String::new, |value| format!(" · {value} ms"));
-            window.title(&format!(
-                "OneDesk · {path} · {}×{}{mode}{elapsed}{report_label} · F8 Teste · F9 Pasta · {}",
-                caption_state.2, caption_state.3, caption_state.6
-            ));
+            window.title(&format!("OneDesk · {caption}{report_label}"));
         }
         let input_active = control.as_ref().is_some_and(|control| control.active());
         let event_interval = Duration::from_millis(if input_active { 2 } else { 8 });

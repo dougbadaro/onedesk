@@ -12,7 +12,6 @@ pub(super) enum Action {
     Revoke,
     Devices,
     Name,
-    Diagnostics,
     Help,
     About,
     Exit,
@@ -22,7 +21,7 @@ pub(super) enum Action {
     RemoveFavorite,
 }
 
-const ITEMS: [(Action, &str, &str); 12] = [
+const ITEMS: [(Action, &str, &str); 11] = [
     (Action::Updates, "⚙", "Atualizações"),
     (Action::Revoke, "⚿", "Revogar convites anteriores…"),
     (Action::Devices, "▤", "Catálogo de endereços"),
@@ -31,7 +30,6 @@ const ITEMS: [(Action, &str, &str); 12] = [
     (Action::AddFavorite, "☆", "Favoritar computador"),
     (Action::RemoveFavorite, "★", "Remover dos favoritos"),
     (Action::Name, "✎", "Nome para salvar…"),
-    (Action::Diagnostics, "▥", "Diagnóstico da atualização"),
     (Action::Help, "ⓘ", "Ajuda"),
     (Action::About, "ⓘ", "Sobre o OneDesk"),
     (Action::Exit, "×", "Finalizar"),

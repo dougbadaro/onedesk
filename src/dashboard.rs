@@ -25,7 +25,7 @@ use style::{ButtonTone, LabelTone, LibrarySurface, Theme};
 use update_panel::UpdatePanel;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const HOME_STATUS: &str = "Preparando compartilhamento pela internet…";
+const SHARE_ERROR: &str = "Compartilhamento indisponível. Verifique sua conexão com a internet.";
 const SHARE_RETRY_TIMER: usize = 0x4F44;
 const SHARE_RETRY_MS: u32 = 30_000;
 
@@ -131,6 +131,8 @@ struct Dashboard {
     opened: Cell<bool>,
     list: nwg::ListView,
     viewport: nwg::Frame,
+    connecting: nwg::Label,
+    viewer_connected: Cell<bool>,
     minimize: nwg::Button,
     maximize: nwg::Button,
     close: nwg::Button,
@@ -139,9 +141,7 @@ struct Dashboard {
     session_tab: nwg::Button,
     session_address: nwg::Label,
     session_scale: nwg::Button,
-    session_test: nwg::Button,
     session_control: nwg::Button,
-    session_folder: nwg::Button,
     stop_viewing: nwg::Button,
     session_zoom: Cell<bool>,
     session_caption: RefCell<String>,
@@ -159,6 +159,7 @@ struct Dashboard {
     empty_title: nwg::Label,
     library_surface: Rc<Cell<LibrarySurface>>,
     share_state: nwg::Label,
+    share_availability: Rc<Cell<Option<bool>>>,
     share_fonts: [nwg::Font; 2],
     join: nwg::Button,
     forget: nwg::Button,
@@ -171,7 +172,6 @@ struct Dashboard {
     retry_share: nwg::Button,
     copy: nwg::Button,
     local_info: nwg::Button,
-    control: nwg::Button,
     reset: nwg::Button,
     stop: nwg::Button,
     status: nwg::Label,
@@ -212,11 +212,13 @@ impl Dashboard {
         )?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
+        let share_availability = Rc::new(Cell::new(None));
         let favorites_only = Rc::new(Cell::new(false));
         let mut theme = Theme::new(
             icon(include_bytes!("../assets/windows/onedesk.ico"), 40)?,
             library_surface.clone(),
             session_page.clone(),
+            share_availability.clone(),
         );
         use ButtonTone::{Quiet, Secondary};
         use LabelTone::{Accent, FooterText, LocalMuted, LocalText, ToolbarText};
@@ -228,7 +230,7 @@ impl Dashboard {
         let share_state = label("", ShareStateText, &address, Accent)?;
         let empty_title = label("", Slot::EmptyTitle, &strong, LocalText)?;
         let empty_list = label("", Slot::Empty, &body, LocalMuted)?;
-        let status = label(HOME_STATUS, Status, &body, FooterText)?;
+        let status = label("", Status, &body, FooterText)?;
 
         // Win32 uses the preceding static label as the accessible name of each edit.
         let address_label = label("Endereço remoto", InviteLabel, &strong, LocalMuted)?;
@@ -277,19 +279,23 @@ impl Dashboard {
             &glyph,
             ButtonTone::Close,
         )?;
-        let connect = button(&window, &mut theme, "Conectar", Connect, &glyph, Quiet)?;
+        let connect = button(
+            &window,
+            &mut theme,
+            "Conectar",
+            Connect,
+            &glyph,
+            ButtonTone::Primary,
+        )?;
         let mut button = |text, slot, tone| button(&window, &mut theme, text, slot, &body, tone);
         let home_tab = button("Nova sessão", HomeTab, Secondary)?;
         let new_tab = button("Inserir novo endereço", NewTab, Quiet)?;
         let session_tab = button("Sessão", SessionTab, Quiet)?;
         let session_control = button("Alternar controle remoto (F6)", SessionControl, Quiet)?;
-        let session_folder = button("Abrir pasta dos relatórios (F9)", SessionFolder, Quiet)?;
         let session_scale = button("Ajustar tela à janela", SessionScale, Quiet)?;
-        let session_test = button("Iniciar ou parar diagnóstico (F8)", SessionTest, Quiet)?;
         let stop_viewing = button("Encerrar transmissão", StopViewing, Quiet)?;
         let retry_share = button("Tentar novamente", Copy, Secondary)?;
         let local_info = button("Sobre este dispositivo", LocalInfo, Quiet)?;
-        let control = button("Alvo", Control, Quiet)?;
         let reset = button("Revogar convites", Revoke, Quiet)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
         let forget = button("Remover", Remove, Quiet)?;
@@ -311,7 +317,7 @@ impl Dashboard {
             "Convidar",
             Copy,
             &body,
-            ButtonTone::Outline,
+            ButtonTone::Primary,
         )?;
         let mut viewport = nwg::Frame::default();
         nwg::Frame::builder()
@@ -319,6 +325,14 @@ impl Dashboard {
             .flags(nwg::FrameFlags::NONE)
             .build(&mut viewport)?;
         theme.place(&viewport.handle, Viewport);
+        let connecting = self::label(
+            &window,
+            &mut theme,
+            "Conectando…",
+            Connecting,
+            &strong,
+            LabelTone::SessionText,
+        )?;
 
         let mut list = nwg::ListView::default();
         nwg::ListView::builder()
@@ -367,8 +381,9 @@ impl Dashboard {
             retry_share,
             copy,
             local_info,
-            control,
             viewport,
+            connecting,
+            viewer_connected: Cell::new(false),
             minimize,
             maximize,
             close,
@@ -377,9 +392,7 @@ impl Dashboard {
             session_tab,
             session_address,
             session_control,
-            session_folder,
             session_scale,
-            session_test,
             stop_viewing,
             session_zoom: Cell::new(false),
             session_caption: RefCell::new(String::new()),
@@ -401,6 +414,7 @@ impl Dashboard {
             empty_title,
             library_surface,
             share_state,
+            share_availability,
             share_fonts: [address, compact_address],
             status,
             notice,
@@ -496,25 +510,10 @@ impl Dashboard {
                     "Ajustar tela à janela"
                 });
             }
-        } else if [
-            &self.session_test,
-            &self.session_control,
-            &self.session_folder,
-        ]
-        .iter()
-        .any(|button| handle == button.handle)
-        {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_F8, VK_F9};
-            let key = if handle == self.session_control.handle {
-                VK_F6
-            } else if handle == self.session_folder.handle {
-                VK_F9
-            } else {
-                VK_F8
-            };
+        } else if handle == self.session_control.handle {
             self.notify_viewer(
                 windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
-                key as usize,
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F6 as usize,
             );
         } else if handle == self.local_info.handle {
             nwg::modal_info_message(
@@ -563,17 +562,6 @@ impl Dashboard {
                 nwg::Clipboard::set_data_text(&self.window, invite);
                 self.status
                     .set_text("Convite copiado. Envie-o só a quem pode controlar este PC.");
-            }
-        } else if handle == self.control.handle {
-            let launched = std::env::current_exe().and_then(|exe| {
-                Command::new(exe)
-                    .arg("--control-test-target")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn()
-            });
-            if let Err(error) = launched {
-                self.status
-                    .set_text(&format!("Não foi possível abrir o alvo: {error}"));
             }
         } else if handle == self.stop_viewing.handle || handle == self.stop.handle {
             self.viewer.borrow_mut().take();
@@ -664,14 +652,11 @@ impl Dashboard {
             return;
         };
         match action {
-            Action::Updates | Action::Diagnostics => {
+            Action::Updates => {
                 self.set_session_page(false);
                 self.updates.show(true);
                 self.refresh_buttons();
                 self.refresh_library_visibility();
-                if matches!(action, Action::Diagnostics) {
-                    self.updates.diagnose();
-                }
             }
             Action::Revoke => self.button_event(self.reset.handle),
             Action::Devices => {
@@ -702,7 +687,7 @@ impl Dashboard {
                 nwg::modal_info_message(
                     &self.window,
                     "Ajuda",
-                    "Cole o convite completo na barra superior. Na aba da sessão, alterne o tamanho da tela ou use F8 no visualizador para gravar um diagnóstico.",
+                    "Cole o convite completo na barra superior. Clique na imagem para enviar o teclado ao computador remoto. Para voltar ao teclado local, tire o foco da imagem.",
                 );
             }
             Action::About => {
@@ -736,7 +721,7 @@ impl Dashboard {
     fn start_sharing(&self) {
         let hwnd = self.window.handle.hwnd().unwrap().cast();
         unsafe { KillTimer(hwnd, SHARE_RETRY_TIMER) };
-        self.start(SessionKind::Share, None, None, HOME_STATUS);
+        self.start(SessionKind::Share, None, None, "");
         if self.host.borrow().is_none() {
             self.retry_sharing_later();
         }
@@ -748,11 +733,15 @@ impl Dashboard {
     }
 
     fn set_session_page(&self, session: bool) {
-        self.session_page.set(session);
+        if self.session_page.replace(session) && !session {
+            self.notify_viewer(
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE,
+                0,
+            );
+        }
         if session {
             self.updates.hide();
         }
-        self.viewport.set_visible(session);
         self.refresh_buttons();
         self.refresh_library_visibility();
         style::relayout(&self.window);
@@ -792,6 +781,7 @@ impl Dashboard {
         self.session_address.set_text(&address);
         self.session_endpoint.set(device_endpoint(&invitation));
         self.session_zoom.set(false);
+        self.viewer_connected.set(false);
         self.session_scale.set_text("Ajustar tela à janela");
         let remember = name.map(|name| Device {
             name,
@@ -822,14 +812,20 @@ impl Dashboard {
         match Job::start(kind, input, remember, parent, self.notice.sender()) {
             Ok(job) => {
                 *slot.borrow_mut() = Some(job);
-                self.status.set_text(status);
                 if kind == SessionKind::View {
+                    self.status.set_text(status);
                     self.set_session_page(true);
                 }
             }
-            Err(error) => self
-                .status
-                .set_text(&format!("Não foi possível iniciar: {error}")),
+            Err(error) => {
+                if kind == SessionKind::Share {
+                    self.share_availability.set(Some(false));
+                    self.status.set_text(SHARE_ERROR);
+                } else {
+                    self.status
+                        .set_text(&format!("Não foi possível iniciar: {error}"));
+                }
+            }
         }
         self.refresh_buttons();
     }
@@ -859,10 +855,12 @@ impl Dashboard {
             match event {
                 EngineEvent::Invite(invite) => {
                     *self.outgoing.borrow_mut() = Some(invite);
-                    self.status.set_text(
-                        "Compartilhamento ativo. Copie o convite ou aguarde um computador salvo.",
-                    );
+                    self.share_availability.set(Some(true));
+                    if self.status.text() == SHARE_ERROR {
+                        self.status.set_text("");
+                    }
                     self.refresh_buttons();
+                    style::invalidate(&self.window);
                 }
                 EngineEvent::Viewing => {
                     self.incoming.set(true);
@@ -872,8 +870,7 @@ impl Dashboard {
                 }
                 EngineEvent::Waiting => {
                     self.incoming.set(false);
-                    self.status
-                        .set_text("Visualizador desconectado. O compartilhamento continua ativo.");
+                    self.status.set_text("");
                     self.refresh_buttons();
                 }
                 EngineEvent::ControlActive => {
@@ -888,6 +885,8 @@ impl Dashboard {
                     self.refresh_buttons();
                 }
                 EngineEvent::Remember(device) => {
+                    self.viewer_connected.set(true);
+                    self.refresh_buttons();
                     self.status
                         .set_text("Conectado. Use a aba Sessão para voltar à tela remota.");
                     if let Some(device) = device {
@@ -910,12 +909,15 @@ impl Dashboard {
                         }
                     }
                 }
-                EngineEvent::ViewerStatus(text) => {
-                    if self.session_page.get() {
-                        self.status.set_text(&text);
+                EngineEvent::Error(error) => {
+                    if kind == SessionKind::Share {
+                        self.share_availability.set(Some(false));
+                        self.status.set_text(SHARE_ERROR);
+                        style::invalidate(&self.window);
+                    } else {
+                        self.status.set_text(&error);
                     }
                 }
-                EngineEvent::Error(error) => self.status.set_text(&error),
                 EngineEvent::Connected | EngineEvent::Closed => {}
             }
         }
@@ -924,14 +926,17 @@ impl Dashboard {
             if kind == SessionKind::Share {
                 self.outgoing.borrow_mut().take();
                 self.incoming.set(false);
+                self.share_availability.set(Some(false));
+                self.status.set_text(SHARE_ERROR);
                 self.retry_sharing_later();
             } else {
                 self.set_session_page(false);
-            }
-            if !failed {
-                self.status.set_text("Sessão encerrada.");
+                if !failed {
+                    self.status.set_text("Sessão encerrada.");
+                }
             }
             self.refresh_buttons();
+            style::invalidate(&self.window);
         }
     }
 
@@ -1088,7 +1093,11 @@ impl Dashboard {
         self.name.set_visible(home && self.edit_name.get());
         self.name_label.set_visible(home && self.edit_name.get());
         self.local_info.set_visible(home);
-        self.control.set_visible(home && self.incoming.get());
+        self.status.set_visible(home);
+        self.viewport
+            .set_visible(!home && self.viewer_connected.get());
+        self.connecting
+            .set_visible(!home && !self.viewer_connected.get());
         self.reset.set_visible(home);
         self.entered.set_visible(home);
         self.session_address.set_visible(!home);
@@ -1096,9 +1105,7 @@ impl Dashboard {
         self.connect.set_visible(home);
         for button in [
             &self.session_scale,
-            &self.session_test,
             &self.session_control,
-            &self.session_folder,
             &self.stop_viewing,
         ] {
             button.set_visible(!home);
@@ -1118,7 +1125,6 @@ impl Dashboard {
         self.reset.set_enabled(invite_ready || !sharing);
         self.stop.set_visible(home && self.incoming.get());
         self.copy.set_enabled(invite_ready);
-        self.control.set_enabled(self.incoming.get());
         self.updates.refresh(self.session_active());
         let address = self.outgoing.borrow().as_deref().and_then(device_address);
         let text = address
@@ -1174,7 +1180,7 @@ fn label(
 ) -> Result<nwg::Label> {
     let (x, y, width, height) = initial_rect(slot);
     let mut control = nwg::Label::default();
-    let alignment = if matches!(slot, Slot::ShareStateText | Slot::Status) {
+    let alignment = if matches!(slot, Slot::ShareStateText | Slot::Status | Slot::Connecting) {
         nwg::HTextAlign::Center
     } else {
         nwg::HTextAlign::Left
@@ -1302,7 +1308,6 @@ enum EngineEvent {
     ControlEnded,
     Connected,
     Remember(Option<Device>),
-    ViewerStatus(String),
     Error(String),
     Closed,
 }
@@ -1417,9 +1422,6 @@ fn read_engine(
                 "Controle remoto ativo." => EngineEvent::ControlActive,
                 "Controle remoto encerrado." => EngineEvent::ControlEnded,
                 "Tela conectada." => EngineEvent::Connected,
-                _ if !errors && line.starts_with("Estado da aba: ") => EngineEvent::ViewerStatus(
-                    line["Estado da aba: ".len()..].chars().take(250).collect(),
-                ),
                 _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {
                     EngineEvent::Error(line.chars().take(250).collect())

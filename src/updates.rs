@@ -1,7 +1,6 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -110,19 +109,6 @@ fn check_source(
     };
     log(phase, started, &summary);
     result
-}
-
-pub fn diagnose() -> io::Result<()> {
-    let path = log_path()?;
-    log("manual_test", Instant::now(), "started");
-    let parent = path.parent().unwrap().to_path_buf();
-    thread::spawn(|| {
-        let _ = check_source("test_direct", || direct(None));
-        let _ = check_source("test_github_api", manager);
-        log("manual_test", Instant::now(), "finished");
-    });
-    Command::new("explorer.exe").arg(parent).spawn()?;
-    Ok(())
 }
 
 pub enum State {
