@@ -28,6 +28,8 @@ Com Rust 1.91 ou mais recente e uma toolchain Windows funcional, execute `cargo 
 
 Cada tag no formato `vX.Y.Z` publica o instalador, o executável e os arquivos de atualização. Para empacotar localmente, use `scripts/package-windows.ps1 -Version X.Y.Z` com o `vpk` 1.2.161.
 
+Para verificar os binários antes de disponibilizá-los, anote a tag com uma linha `Release-Draft: true`. O GitHub Actions prepara a release em rascunho para revisão.
+
 ## Compartilhar pela internet
 
 1. Abra o OneDesk em ambos os PCs. O painel fica disponível para receber conexões assim que preparar o convite.
@@ -40,7 +42,7 @@ A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem
 
 ## Controlar um PC Windows
 
-Clique na imagem da sessão para enviar o teclado ao PC remoto, inclusive a tecla **Windows** e atalhos como **Alt+Tab**. Clique fora da imagem ou mude de janela para voltar ao teclado local. O botão de controle na barra da sessão pausa ou retoma o controle.
+Clique na imagem da sessão para enviar ao PC remoto as teclas recebidas pela janela do OneDesk. A tecla **Windows** e atalhos de sistema, como **Alt+Tab**, ficam no PC local. Clique fora da imagem ou mude de janela para voltar ao teclado local. O botão de controle na barra da sessão pausa ou retoma o controle.
 
 Computadores que ainda usam convites antigos de visualização precisam de um novo convite para habilitar o controle.
 

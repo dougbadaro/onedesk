@@ -16,9 +16,8 @@ use onedesk::{
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_F8, VK_F9,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_F8, VK_F9, VK_LWIN, VK_RWIN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -507,11 +506,6 @@ fn newest_motion(
 struct Hook {
     handler: nwg::RawEventHandler,
     state: Rc<RefCell<Capture>>,
-    keyboard: HHOOK,
-}
-
-thread_local! {
-    static KEYBOARD_CAPTURE: RefCell<Option<(HWND, Rc<RefCell<Capture>>)>> = const { RefCell::new(None) };
 }
 
 #[derive(Default)]
@@ -519,7 +513,6 @@ struct Capture {
     enabled: bool,
     keyboard_armed: bool,
     local_diagnostics: bool,
-    suppressed_keys: [u64; 4],
     overflow: bool,
     buttons: u8,
     dimensions: (usize, usize),
@@ -540,59 +533,14 @@ impl Hook {
             input(hwnd.cast(), msg, w, l, &mut capture, enlarge.get())
         })
         .map_err(io::Error::other)?;
-        let keyboard = unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(remote_keyboard), module, 0)
-        };
-        if keyboard.is_null() {
-            let error = io::Error::last_os_error();
-            let _ = nwg::unbind_raw_event_handler(&handler);
-            return Err(error);
-        }
-        KEYBOARD_CAPTURE.with(|active| active.replace(Some((hwnd, Rc::clone(&state)))));
-        Ok(Self {
-            handler,
-            state,
-            keyboard,
-        })
+        Ok(Self { handler, state })
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        KEYBOARD_CAPTURE.with(|active| active.replace(None));
-        unsafe { UnhookWindowsHookEx(self.keyboard) };
         let _ = nwg::unbind_raw_event_handler(&self.handler);
     }
-}
-
-unsafe extern "system" fn remote_keyboard(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && data != 0 {
-        let key = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
-        if key.flags & LLKHF_INJECTED == 0
-            && (1..=127).contains(&key.scanCode)
-            && key.vkCode < 256
-            && KEYBOARD_CAPTURE.with(|active| {
-                let active = active.borrow();
-                let Some((hwnd, state)) = active.as_ref() else {
-                    return false;
-                };
-                let Ok(mut state) = state.try_borrow_mut() else {
-                    return false;
-                };
-                let focused = unsafe {
-                    IsWindowVisible(*hwnd) != 0
-                        && GetFocus() == *hwnd
-                        && GetForegroundWindow() == GetAncestor(*hwnd, GA_ROOT)
-                };
-                let down = matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                state.keyboard(key, down, focused)
-            })
-        {
-            return 1;
-        }
-    }
-    unsafe { CallNextHookEx(std::ptr::null_mut(), code, message, data) }
 }
 
 fn input(
@@ -618,6 +566,18 @@ fn input(
                     unsafe {
                         ReleaseCapture();
                     }
+                }
+            }
+            WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                if unsafe { GetFocus() == hwnd } =>
+            {
+                let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let windows_held = down
+                    && [VK_LWIN, VK_RWIN]
+                        .iter()
+                        .any(|key| unsafe { GetKeyState(i32::from(*key)) < 0 });
+                if state.keyboard(w as u16, l, down, windows_held) {
+                    return Some(0);
                 }
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
@@ -682,27 +642,26 @@ fn input(
 }
 
 impl Capture {
-    fn keyboard(&mut self, key: &KBDLLHOOKSTRUCT, down: bool, focused: bool) -> bool {
-        if self.local_diagnostics && [u32::from(VK_F8), u32::from(VK_F9)].contains(&key.vkCode) {
+    fn keyboard(&mut self, key: u16, flags: LPARAM, down: bool, windows_held: bool) -> bool {
+        // Process only keyboard messages delivered to the focused viewport.
+        // Windows may also act on its logo key and shortcuts, so keep them local.
+        if !self.keyboard_armed
+            || windows_held
+            || matches!(key, VK_LWIN | VK_RWIN)
+            || self.local_diagnostics && matches!(key, VK_F8 | VK_F9)
+        {
             return false;
         }
-        let index = key.vkCode as usize / 64;
-        let mask = 1u64 << (key.vkCode % 64);
-        let suppressed = self.suppressed_keys[index] & mask != 0;
-        let forward = self.enabled && self.keyboard_armed && focused && (down || suppressed);
-        if down && forward {
-            self.suppressed_keys[index] |= mask;
-        } else if !down {
-            self.suppressed_keys[index] &= !mask;
+        let scan = ((flags >> 16) & 0xff) as u8;
+        if !(1..=127).contains(&scan) {
+            return false;
         }
-        if forward {
-            self.push(Event::Key {
-                scan: key.scanCode as u8,
-                extended: key.flags & LLKHF_EXTENDED != 0,
-                down,
-            });
-        }
-        suppressed || forward
+        self.push(Event::Key {
+            scan,
+            extended: flags & (1 << 24) != 0,
+            down,
+        });
+        true
     }
 
     fn push(&mut self, event: Event) {
@@ -770,36 +729,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_key_is_forwarded_only_after_the_remote_viewport_is_focused() {
+    fn ordinary_keys_require_the_remote_viewport_and_windows_shortcuts_stay_local() {
         let mut capture = Capture {
             enabled: true,
             ..Default::default()
         };
-        let windows_key = KBDLLHOOKSTRUCT {
-            vkCode: 0x5b,
-            scanCode: 0x5b,
-            flags: LLKHF_EXTENDED,
-            ..Default::default()
-        };
-        assert!(!capture.keyboard(&windows_key, true, true));
+        let scan_a = 0x1e << 16;
+        assert!(!capture.keyboard(0x41, scan_a, true, false));
         capture.keyboard_armed = true;
-        assert!(!capture.keyboard(&windows_key, true, false));
-        assert!(!capture.keyboard(&windows_key, false, true));
-        assert!(capture.keyboard(&windows_key, true, true));
-        assert!(capture.keyboard(&windows_key, false, true));
+        assert!(!capture.keyboard(VK_LWIN, 0x5b << 16 | 1 << 24, true, false));
+        assert!(!capture.keyboard(0x41, scan_a, true, true));
+        assert!(capture.keyboard(0x41, scan_a, true, false));
+        assert!(capture.keyboard(0x41, scan_a, false, false));
         assert!(matches!(
             capture.events.pop_front().unwrap().1,
             Event::Key {
-                scan: 0x5b,
-                extended: true,
+                scan: 0x1e,
+                extended: false,
                 down: true
             }
         ));
         assert!(matches!(
             capture.events.pop_front().unwrap().1,
             Event::Key {
-                scan: 0x5b,
-                extended: true,
+                scan: 0x1e,
+                extended: false,
                 down: false
             }
         ));
@@ -807,20 +761,13 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_remote_viewport_releases_held_inputs_without_a_local_shortcut() {
+    fn leaving_the_remote_viewport_releases_held_inputs() {
         let mut capture = Capture {
             enabled: true,
             keyboard_armed: true,
             ..Default::default()
         };
-        let windows_key = KBDLLHOOKSTRUCT {
-            vkCode: 0x5b,
-            scanCode: 0x5b,
-            flags: LLKHF_EXTENDED,
-            ..Default::default()
-        };
-        assert!(capture.keyboard(&windows_key, true, true));
-        // No HWND is needed to process the focus change or the physical key-up.
+        assert!(capture.keyboard(0x41, 0x1e << 16, true, false));
         input(
             std::ptr::null_mut(),
             WM_KILLFOCUS,
@@ -829,8 +776,7 @@ mod tests {
             &mut capture,
             false,
         );
-        assert!(capture.keyboard(&windows_key, false, false));
-        assert!(!capture.keyboard(&windows_key, true, false));
+        assert!(!capture.keyboard(0x41, 0x1e << 16, false, false));
         assert!(!capture.keyboard_armed);
         assert!(matches!(
             capture.events.pop_front().unwrap().1,
