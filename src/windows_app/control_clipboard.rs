@@ -97,8 +97,13 @@ impl Clipboard {
             let mut written = false;
             for attempt in 0..3 {
                 if OpenClipboard(owner) != 0 {
-                    written = EmptyClipboard() != 0
-                        && !SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null();
+                    let unchanged = current_text().as_deref() == Some(&text);
+                    written = unchanged
+                        || (EmptyClipboard() != 0
+                            && !SetClipboardData(u32::from(CF_UNICODETEXT), handle).is_null());
+                    if unchanged {
+                        GlobalFree(handle);
+                    }
                     // Record our write before another application can change the clipboard.
                     self.sequence = GetClipboardSequenceNumber();
                     if written {

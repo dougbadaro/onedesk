@@ -130,6 +130,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows-x64, android-arm64]
     runs-on: ubuntu-latest
+    concurrency:
+      group: onedesk-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -144,4 +147,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ONEDESK_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$ONEDESK_TAG" release/* --verify-tag --generate-notes --latest
+          published=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false) | .tag_name
+            | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
+          newest=$(printf '%s\n' "$published" "$ONEDESK_TAG" | sort -V | tail -n 1)
+          latest=false
+          if [[ "$newest" == "$ONEDESK_TAG" ]]; then latest=true; fi
+          gh release create "$ONEDESK_TAG" release/* --verify-tag --generate-notes --latest="$latest"

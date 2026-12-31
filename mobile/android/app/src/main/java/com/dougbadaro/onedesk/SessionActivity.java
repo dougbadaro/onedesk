@@ -74,7 +74,6 @@ public final class SessionActivity extends Activity {
     private Button keyboardButton;
     private boolean keyboardShown, inForeground;
     private long clipboardSeen = System.currentTimeMillis();
-    private boolean pasteRequested;
     private final Handler sessionHandler = new Handler(Looper.getMainLooper());
     private int controlStatus;
     private boolean viewOnly;
@@ -197,23 +196,19 @@ public final class SessionActivity extends Activity {
         if (manager == null) return;
         if (touchEnabled && nativeCanSendClipboard(active)) {
             ClipDescription description = manager.getPrimaryClipDescription();
-            if (pasteRequested || (description != null && description.getTimestamp() > clipboardSeen)) {
-                boolean paste = pasteRequested;
-                pasteRequested = false;
-                if (description != null) clipboardSeen = Math.max(clipboardSeen, description.getTimestamp());
-                PersistableBundle extras = description == null ? null : description.getExtras();
-                boolean received = extras != null && extras.getBoolean(RECEIVED_CLIP);
-                if (paste || !received) {
-                    ClipData clip = description != null && description.hasMimeType("text/*")
-                            ? manager.getPrimaryClip() : null;
+            if (description != null && description.getTimestamp() > clipboardSeen) {
+                clipboardSeen = description.getTimestamp();
+                PersistableBundle extras = description.getExtras();
+                if (description.hasMimeType("text/*")
+                        && (extras == null || !extras.getBoolean(RECEIVED_CLIP))) {
+                    ClipData clip = manager.getPrimaryClip();
                     CharSequence local = clip != null && clip.getItemCount() > 0
                             ? clip.getItemAt(0).getText() : null;
-                    if (local != null && nativeSendClipboard(active, local.toString(), paste)) {
+                    if (local != null && nativeSendClipboard(active, local.toString(), false)) {
                         // A pending remote copy must not replace the latest local copy.
                         nativeTakeClipboard(active);
                         return;
                     }
-                    if (paste) Toast.makeText(this, "Sem texto para colar no PC.", Toast.LENGTH_SHORT).show();
                 }
             }
         }
@@ -253,9 +248,6 @@ public final class SessionActivity extends Activity {
         popup.getMenu().add(0, 3, 0, "Qualidade e tamanho da imagem");
         popup.getMenu().add(0, 4, 0, "Dados da sessão");
         popup.getMenu().add(0, 5, 0, "Modo teste");
-        popup.getMenu().add(0, 7, 0, "Copiar seleção do PC").setEnabled(touchEnabled);
-        popup.getMenu().add(0, 8, 0, "Colar do tablet no PC")
-                .setEnabled(touchEnabled && nativeCanSendClipboard(handle()));
         popup.getMenu().add(0, 6, 0, "Encerrar sessão");
         popup.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -267,17 +259,6 @@ public final class SessionActivity extends Activity {
                 case 3: chooseProfile(); return true;
                 case 4: showLatencyDetails(); return true;
                 case 5: diagnosticOptions(); return true;
-                case 8:
-                    pasteRequested = true;
-                    anchor.post(() -> syncClipboard(handle()));
-                    return true;
-                case 7:
-                    long active = handle();
-                    nativeKey(active, 29, false, true);
-                    nativeKey(active, 46, false, true);
-                    nativeKey(active, 46, false, false);
-                    nativeKey(active, 29, false, false);
-                    return true;
                 case 6:
                     if (report == null) complete(null);
                     else new AlertDialog.Builder(this).setTitle("Encerrar sessão")

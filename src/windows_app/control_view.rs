@@ -2,9 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::control_wire::{Event, GREETING, PREVIOUS_GREETING, RESPONSE};
+use super::control_clipboard::Clipboard;
+use super::control_wire::{
+    CLIPBOARD_PROBE_GREETING, CLIPBOARD_RESPONSE, CLIPBOARD_UPLOAD_GREETING, Event, GREETING,
+    PREVIOUS_GREETING, RESPONSE, clipboard_length, clipboard_upload,
+};
 use super::diagnostics::{ControlSample, Report};
 use super::probe::{FIRST_COLOR, SECOND_COLOR, marker, opposite};
 use onedesk::session::Result;
@@ -59,6 +63,39 @@ struct Reply {
     received: Instant,
     apply_us: u32,
     applied: bool,
+}
+
+enum Feedback {
+    Acknowledged(Reply),
+    Clipboard(String),
+    Pulse,
+}
+
+fn read_feedback(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<()>,
+    clipboard_enabled: bool,
+) -> io::Result<Feedback> {
+    let mut header = [0; RESPONSE];
+    read(&mut header)?;
+    if clipboard_enabled && header[8] == CLIPBOARD_RESPONSE {
+        let length = clipboard_length(header)
+            .ok_or_else(|| io::Error::other("Resposta de área de transferência inválida."))?;
+        let mut bytes = vec![0; length];
+        read(&mut bytes)?;
+        return String::from_utf8(bytes)
+            .map(Feedback::Clipboard)
+            .map_err(io::Error::other);
+    }
+    let id = u32::from_be_bytes(header[..4].try_into().unwrap());
+    if id == 0 {
+        return Ok(Feedback::Pulse);
+    }
+    Ok(Feedback::Acknowledged(Reply {
+        id,
+        received: Instant::now(),
+        apply_us: u32::from_be_bytes(header[4..8].try_into().unwrap()),
+        applied: header[8] == 1,
+    }))
 }
 
 struct Probe {
@@ -349,37 +386,43 @@ fn connect(
         stream.read_packet(&mut grant, Duration::from_secs(3))?;
         Ok((stream, grant))
     };
-    let ((stream, grant), details) = match handshake(GREETING) {
-        Ok(result) => (result, true),
-        Err(_) if state.load(Ordering::Acquire) == WAITING => {
-            (handshake(PREVIOUS_GREETING)?, false)
-        }
-        Err(error) => return Err(error),
-    };
+    let (greeting, (stream, grant)) = [
+        CLIPBOARD_PROBE_GREETING,
+        CLIPBOARD_UPLOAD_GREETING,
+        GREETING,
+        PREVIOUS_GREETING,
+    ]
+    .into_iter()
+    .take_while(|_| state.load(Ordering::Acquire) == WAITING)
+    .find_map(|greeting| handshake(greeting).ok().map(|stream| (greeting, stream)))
+    .ok_or_else(|| io::Error::other("Não foi possível abrir o canal de controle."))?;
+    let details = greeting == CLIPBOARD_PROBE_GREETING || greeting == GREETING;
+    let clipboard_enabled =
+        greeting == CLIPBOARD_PROBE_GREETING || greeting == CLIPBOARD_UPLOAD_GREETING;
+    let mut clipboard = clipboard_enabled.then(Clipboard::start);
+    let incoming = Arc::new(Mutex::new(None::<String>));
     let (mut send, mut read) = stream.split();
     let status = state.clone();
     let acknowledgements = returning.clone();
+    let remote_clipboard = incoming.clone();
     thread::spawn(move || {
-        loop {
-            let mut bytes = [0; RESPONSE];
-            if read
-                .read_packet(&mut bytes, Duration::from_secs(4))
-                .is_err()
-            {
-                break;
-            }
-            let id = u32::from_be_bytes(bytes[..4].try_into().unwrap());
-            if id != 0
-                && acknowledgements
-                    .try_send(ControlReport::Acknowledged(Reply {
-                        id,
-                        received: Instant::now(),
-                        apply_us: u32::from_be_bytes(bytes[4..8].try_into().unwrap()),
-                        applied: bytes[8] == 1,
-                    }))
-                    .is_err()
-            {
-                break;
+        while let Ok(feedback) = read_feedback(
+            |bytes| read.read_packet(bytes, Duration::from_secs(4)),
+            clipboard_enabled,
+        ) {
+            match feedback {
+                Feedback::Clipboard(text) => {
+                    *remote_clipboard.lock().unwrap() = Some(text);
+                }
+                Feedback::Acknowledged(reply) => {
+                    if acknowledgements
+                        .try_send(ControlReport::Acknowledged(reply))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Feedback::Pulse => {}
             }
         }
         status.store(ENDED, Ordering::Release);
@@ -392,11 +435,30 @@ fn connect(
     }
     let mut last_pulse = Instant::now();
     let mut following = None;
+    let poll = Duration::from_millis(if clipboard_enabled { 100 } else { 250 });
+    let pulse = Duration::from_millis(if clipboard_enabled { 150 } else { 750 });
     while state.load(Ordering::Acquire) == ENABLED {
-        match following
+        let event = following
             .take()
-            .map_or_else(|| events.recv_timeout(Duration::from_millis(250)), Ok)
-        {
+            .map_or_else(|| events.recv_timeout(poll), Ok);
+        if state.load(Ordering::Acquire) != ENABLED {
+            break;
+        }
+        if let Some(clipboard) = &mut clipboard {
+            let remote = incoming.lock().unwrap().take();
+            if let Some(text) = clipboard.take_text() {
+                // Send a local copy before forwarding a queued Ctrl+V.
+                let mut packet = clipboard_upload(grant, text.len(), false).to_vec();
+                packet.extend_from_slice(text.as_bytes());
+                send.write_packet(&packet)?;
+            } else if let Some(text) = remote
+                && !text.contains('\0')
+                && !clipboard.set_text(&text)
+            {
+                incoming.lock().unwrap().get_or_insert(text);
+            }
+        }
+        match event {
             Ok((id, event, flag)) => {
                 let event = if event.is_motion() {
                     newest_motion(event, &events, &mut following)
@@ -417,7 +479,7 @@ fn connect(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if last_pulse.elapsed() >= Duration::from_millis(750) {
+        if last_pulse.elapsed() >= pulse {
             send.write_packet(&Event::Pulse.encode(grant, 0))?;
             last_pulse = Instant::now();
         }
@@ -654,6 +716,33 @@ mod tests {
         );
         assert_eq!(following, Some((3, position(30, 1), 0)));
         assert_eq!(queued.try_recv().unwrap(), (0, position(40, 0), 0));
+    }
+
+    #[test]
+    fn reads_clipboard_text_without_consuming_the_next_input_acknowledgement() {
+        use std::io::Read;
+
+        use super::super::control_wire::{clipboard_header, reply};
+
+        let text = "Área de transferência\n🎯";
+        let mut bytes = clipboard_header(text.len()).to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(&reply(42, 210, true));
+        let mut stream = bytes.as_slice();
+        assert!(matches!(
+            read_feedback(|buffer| stream.read_exact(buffer), true).unwrap(),
+            Feedback::Clipboard(value) if value == text
+        ));
+        assert!(matches!(
+            read_feedback(|buffer| stream.read_exact(buffer), true).unwrap(),
+            Feedback::Acknowledged(Reply {
+                id: 42,
+                apply_us: 210,
+                applied: true,
+                ..
+            })
+        ));
+        assert!(stream.is_empty());
     }
 
     #[test]

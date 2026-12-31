@@ -1,3 +1,4 @@
+pub const CLIPBOARD_PROBE_GREETING: &[u8; 8] = b"ODCTRL07";
 pub const CLIPBOARD_UPLOAD_GREETING: &[u8; 8] = b"ODCTRL06";
 pub const CLIPBOARD_GREETING: &[u8; 8] = b"ODCTRL05";
 pub const TEXT_GREETING: &[u8; 8] = b"ODCTRL04";

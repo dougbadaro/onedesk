@@ -9,8 +9,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN,
 
 use super::control_clipboard::Clipboard;
 use super::control_wire::{
-    CLIPBOARD_GREETING, CLIPBOARD_UPLOAD_GREETING, Event, GREETING, LEGACY_GREETING, PACKET,
-    PREVIOUS_GREETING, RESPONSE, TEXT_GREETING, clipboard_header, clipboard_upload_details, reply,
+    CLIPBOARD_GREETING, CLIPBOARD_PROBE_GREETING, CLIPBOARD_UPLOAD_GREETING, Event, GREETING,
+    LEGACY_GREETING, PACKET, PREVIOUS_GREETING, TEXT_GREETING, clipboard_header,
+    clipboard_upload_details, reply,
 };
 use super::probe::HostProbe;
 
@@ -51,6 +52,7 @@ fn run(
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
     if ![
+        CLIPBOARD_PROBE_GREETING,
         CLIPBOARD_GREETING,
         CLIPBOARD_UPLOAD_GREETING,
         TEXT_GREETING,
@@ -67,7 +69,8 @@ fn run(
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
-    let upload = &greeting == CLIPBOARD_UPLOAD_GREETING;
+    let clipboard_probes = &greeting == CLIPBOARD_PROBE_GREETING;
+    let upload = clipboard_probes || &greeting == CLIPBOARD_UPLOAD_GREETING;
     let clipboard = (upload || &greeting == CLIPBOARD_GREETING).then(Clipboard::start);
     stream.write_packet(&grant)?;
     println!("Controle remoto ativo.");
@@ -75,7 +78,7 @@ fn run(
         stream,
         permission,
         grant,
-        (&greeting == GREETING).then_some(probes),
+        (clipboard_probes || &greeting == GREETING).then_some(probes),
         &greeting == TEXT_GREETING || clipboard.is_some(),
         clipboard,
         upload,
@@ -108,9 +111,15 @@ fn input_loop(
             }
             if let Ok(text) = String::from_utf8(bytes)
                 && clipboard.set_text(&text)
-                && paste
             {
-                state.held.paste();
+                if paste {
+                    state.held.paste();
+                }
+                drop(state);
+                if probes.is_some() {
+                    // The host confirms the last text it applied, in stream order.
+                    send_clipboard(stream, &text)?;
+                }
             }
             continue;
         }
@@ -147,8 +156,7 @@ fn input_loop(
         };
         if id != 0 || matches!(event, Event::Pulse) {
             let elapsed = u32::try_from(received.elapsed().as_micros()).unwrap_or(u32::MAX);
-            let response: [u8; RESPONSE] = reply(id, elapsed, applied);
-            stream.write_packet(&response)?;
+            stream.write_packet(&reply(id, elapsed, applied))?;
         }
         if matches!(event, Event::Pulse)
             && let Some(clipboard) = &mut clipboard
@@ -156,12 +164,16 @@ fn input_loop(
         {
             let online = permission.lock().unwrap().allows_control();
             if online {
-                let mut packet = clipboard_header(text.len()).to_vec();
-                packet.extend_from_slice(text.as_bytes());
-                stream.write_packet(&packet)?;
+                send_clipboard(stream, &text)?;
             }
         }
     }
+}
+
+fn send_clipboard(stream: &mut ControlStream, text: &str) -> io::Result<()> {
+    let mut packet = clipboard_header(text.len()).to_vec();
+    packet.extend_from_slice(text.as_bytes());
+    stream.write_packet(&packet)
 }
 
 #[derive(Default)]
@@ -331,6 +343,7 @@ fn send(inputs: &[INPUT]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use onedesk::control_wire::RESPONSE;
 
     #[test]
     fn control_requires_an_active_authenticated_session() {
