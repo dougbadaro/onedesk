@@ -7,6 +7,8 @@ mod dashboard;
 #[cfg(windows)]
 mod devices;
 #[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod updates;
 #[cfg(windows)]
 mod windows_app;
@@ -25,11 +27,19 @@ fn main() -> std::process::ExitCode {
     if !engine {
         velopack::VelopackApp::build()
             .set_auto_apply_on_startup(false)
+            .on_after_install_fast_callback(|_| startup::sync_installation())
+            .on_after_update_fast_callback(|_| startup::sync_installation())
+            .on_before_uninstall_fast_callback(|_| {
+                let _ = startup::remove();
+            })
             .run();
     }
-    if mode.is_none() {
-        if let Err(error) = dashboard::run() {
-            native_windows_gui::simple_message("OneDesk", &error.to_string());
+    let background = mode.as_deref() == Some(startup::BACKGROUND_ARG.as_ref());
+    if mode.is_none() || background {
+        if let Err(error) = dashboard::run(background) {
+            if !background {
+                native_windows_gui::simple_message("OneDesk", &error.to_string());
+            }
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;

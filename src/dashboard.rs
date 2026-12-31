@@ -8,12 +8,17 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use native_windows_gui as nwg;
 use onedesk::internet::Invitation;
 use onedesk::session::Result;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsIconic, KillTimer, SetForegroundWindow, SetTimer, WM_ENDSESSION, WM_TIMER,
+};
 
 use crate::devices::{Device, Vault, remember};
+use crate::startup;
 
 mod layout;
 mod menu;
 mod style;
+mod tray;
 mod update_panel;
 use layout::{INITIAL_SIZE, Layout, Slot};
 use style::{ButtonTone, LabelTone, LibrarySurface, Theme};
@@ -21,22 +26,60 @@ use update_panel::UpdatePanel;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const HOME_STATUS: &str = "Preparando compartilhamento pela internet…";
+const SHARE_RETRY_TIMER: usize = 0x4F44;
+const SHARE_RETRY_MS: u32 = 30_000;
 
-pub fn run() -> Result<()> {
+pub fn run(background: bool) -> Result<()> {
+    let vault = Vault::open()?;
+    let _lock = match vault.lock_dashboard() {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if background || tray::show_existing()? {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
-    let vault = Vault::open()?;
-    let _lock = vault.lock_dashboard()?;
     let (dashboard, theme) = Dashboard::new(vault)?;
     let dashboard = Rc::new(dashboard);
     let theme_handler = theme.bind(&dashboard.window)?;
     let weak = Rc::downgrade(&dashboard);
     let handler =
-        nwg::full_bind_event_handler(&dashboard.window.handle, move |event, _, handle| {
+        nwg::full_bind_event_handler(&dashboard.window.handle, move |event, data, handle| {
             if let Some(panel) = weak.upgrade() {
-                panel.event(event, handle);
+                panel.event(event, data, handle);
             }
         });
+    let tray_target = Rc::downgrade(&dashboard);
+    let tray_handler = nwg::bind_raw_event_handler(
+        &dashboard.window.handle,
+        0x10003,
+        move |_, message, w, l| {
+            let panel = tray_target.upgrade()?;
+            if message == tray::CALLBACK {
+                if let Some(action) = panel
+                    .tray
+                    .action(w, l, || startup::is_enabled().unwrap_or(false))
+                {
+                    panel.tray_action(action);
+                }
+            } else if message == panel.tray.taskbar_created {
+                panel.tray.restore_icon();
+            } else if message == panel.tray.show_message {
+                panel.show_window();
+            } else if message == WM_TIMER && w == SHARE_RETRY_TIMER {
+                panel.start_sharing();
+            } else if message == WM_ENDSESSION && w != 0 {
+                nwg::stop_thread_dispatch();
+            } else {
+                return None;
+            }
+            Some(0)
+        },
+    )?;
     let paste_target = Rc::downgrade(&dashboard);
     let enter_handlers = [
         style::bind_viewport(&dashboard.viewport.handle)?,
@@ -62,8 +105,11 @@ pub fn run() -> Result<()> {
             },
         )?,
     ];
-    dashboard.window.maximize();
-    dashboard.window.set_focus();
+    let _ = startup::sync(&dashboard.vault);
+    dashboard.tray.ensure_visible();
+    if !background {
+        dashboard.show_window();
+    }
     dashboard.start_sharing();
     nwg::dispatch_thread_events();
     // Velopack waits for this process to exit. Stop both engines before it
@@ -74,12 +120,15 @@ pub fn run() -> Result<()> {
         nwg::unbind_raw_event_handler(&handler)?;
     }
     nwg::unbind_event_handler(&handler);
+    nwg::unbind_raw_event_handler(&tray_handler)?;
     nwg::unbind_raw_event_handler(&theme_handler)?;
     Ok(())
 }
 
 struct Dashboard {
+    tray: tray::Tray,
     window: nwg::Window,
+    opened: Cell<bool>,
     list: nwg::ListView,
     viewport: nwg::Frame,
     minimize: nwg::Button,
@@ -157,6 +206,10 @@ impl Dashboard {
         let glyph = font("Segoe UI Symbol", 16, 400)?;
         let category = font("Segoe UI", 16, 700)?;
         let brand = font("Segoe UI", 14, 700)?;
+        let tray = tray::Tray::new(
+            &window,
+            icon(include_bytes!("../assets/windows/onedesk.ico"), 32)?,
+        )?;
         let library_surface = Rc::new(Cell::new(LibrarySurface::Empty));
         let session_page = Rc::new(Cell::new(false));
         let favorites_only = Rc::new(Cell::new(false));
@@ -301,6 +354,8 @@ impl Dashboard {
         )?;
         let devices = vault.devices()?;
         let dashboard = Self {
+            tray,
+            opened: Cell::new(false),
             join,
             forget,
             entered,
@@ -363,10 +418,19 @@ impl Dashboard {
         Ok((dashboard, theme))
     }
 
-    fn event(&self, event: nwg::Event, handle: nwg::ControlHandle) {
+    fn event(&self, event: nwg::Event, data: nwg::EventData, handle: nwg::ControlHandle) {
         use nwg::Event as E;
         if event == E::OnWindowClose && handle == self.window.handle {
-            nwg::stop_thread_dispatch();
+            if let nwg::EventData::OnWindowClose(close) = data {
+                close.close(false);
+            }
+            if self.tray.ensure_visible() {
+                self.window.set_visible(false);
+            } else {
+                self.status.set_text(
+                    "A bandeja do Windows não está disponível. O OneDesk continua aberto.",
+                );
+            }
         } else if event == E::OnNotice && handle == self.notice.handle {
             self.poll(SessionKind::Share);
             self.poll(SessionKind::View);
@@ -404,7 +468,7 @@ impl Dashboard {
                 self.window.maximize();
             }
         } else if handle == self.close.handle {
-            nwg::stop_thread_dispatch();
+            self.window.close();
         } else if handle == self.updates.trigger().handle {
             self.open_menu();
         } else if self.updates.dismissed(handle) {
@@ -543,6 +607,38 @@ impl Dashboard {
         }
     }
 
+    fn show_window(&self) {
+        let hwnd = self.window.handle.hwnd().unwrap().cast();
+        if !self.opened.replace(true) {
+            self.window.maximize();
+        } else if unsafe { IsIconic(hwnd) } != 0 {
+            self.window.restore();
+        } else {
+            self.window.set_visible(true);
+        }
+        unsafe { SetForegroundWindow(hwnd) };
+    }
+
+    fn tray_action(&self, action: tray::Action) {
+        match action {
+            tray::Action::Show => self.show_window(),
+            tray::Action::Exit => nwg::stop_thread_dispatch(),
+            tray::Action::Startup => {
+                let result = startup::is_enabled()
+                    .map_err(Into::into)
+                    .and_then(|enabled| startup::set_enabled(&self.vault, !enabled));
+                if let Err(error) = result {
+                    self.show_window();
+                    nwg::modal_info_message(
+                        &self.window,
+                        "Iniciar com o Windows",
+                        &format!("Não foi possível alterar a inicialização: {error}"),
+                    );
+                }
+            }
+        }
+    }
+
     fn open_menu(&self) {
         use menu::Action;
         let favorite_device = if self.session_page.get() {
@@ -638,7 +734,17 @@ impl Dashboard {
     }
 
     fn start_sharing(&self) {
+        let hwnd = self.window.handle.hwnd().unwrap().cast();
+        unsafe { KillTimer(hwnd, SHARE_RETRY_TIMER) };
         self.start(SessionKind::Share, None, None, HOME_STATUS);
+        if self.host.borrow().is_none() {
+            self.retry_sharing_later();
+        }
+    }
+
+    fn retry_sharing_later(&self) {
+        let hwnd = self.window.handle.hwnd().unwrap().cast();
+        unsafe { SetTimer(hwnd, SHARE_RETRY_TIMER, SHARE_RETRY_MS, None) };
     }
 
     fn set_session_page(&self, session: bool) {
@@ -818,6 +924,7 @@ impl Dashboard {
             if kind == SessionKind::Share {
                 self.outgoing.borrow_mut().take();
                 self.incoming.set(false);
+                self.retry_sharing_later();
             } else {
                 self.set_session_page(false);
             }

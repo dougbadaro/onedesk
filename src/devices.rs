@@ -68,6 +68,14 @@ impl Vault {
         save(&self.0.join("computadores.bin"), devices)
     }
 
+    pub fn startup_preference(&self) -> Result<Option<bool>> {
+        load(&self.0.join("iniciar-com-windows.bin"))
+    }
+
+    pub fn save_startup_preference(&self, enabled: bool) -> Result<()> {
+        save(&self.0.join("iniciar-com-windows.bin"), &enabled)
+    }
+
     pub fn profile(&self) -> Result<HostProfile> {
         let path = self.0.join("transmissor.bin");
         if let Some(mut profile) = load::<HostProfile>(&path)? {

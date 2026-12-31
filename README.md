@@ -4,6 +4,10 @@ Compartilhamento de tela entre dois PCs Windows, na rede local ou pela internet.
 
 ## Instalar no Windows x64
 
+Ao fechar a janela, o OneDesk continua disponível na bandeja do Windows. Clique no ícone da bandeja ou abra o OneDesk pelo menu Iniciar para voltar ao painel. Para encerrar de verdade e interromper o compartilhamento, use **Finalizar OneDesk** no menu da bandeja.
+
+A versão instalada inicia em segundo plano quando você entra na sua conta do Windows. Você pode desativar ou reativar essa opção em **Iniciar com o Windows**, no menu da bandeja. Depois de reiniciar o PC, é preciso entrar na conta para que a sessão de desktop fique disponível.
+
 [Baixe o instalador OneDesk-Setup.exe](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk-Setup.exe) em cada PC. Depois da instalação, abra o OneDesk pelo menu Iniciar.
 
 O aplicativo instalado consulta novas versões ao abrir. Abra **Menu → Atualizações**, escolha **Baixar atualização** e acompanhe o progresso. Use **Instalar e reiniciar** mesmo durante uma sessão. O OneDesk encerra as conexões, instala a atualização e volta a aceitar conexões ao reabrir. No outro PC, use **Reconectar** com o convite salvo. O [executável portátil](https://github.com/dougbadaro/onedesk/releases/latest/download/OneDesk.exe) continua disponível para testes rápidos.
