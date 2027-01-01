@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>OneDesk</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --surface: #202025;
+    --bar: #19191e;
+    --field: #141418;
+    --line: #38363e;
+    --text: #f0edf5;
+    --muted: #aca7b6;
+    --accent: #cfb9ff;
+    --tint: #34284b;
+    --good: #83d5a5;
+    --danger: #ffadb9;
+    font: 14px/1.4 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    background: var(--surface);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; }
+  [hidden] { display: none !important; }
+  h1, h2, p { margin: 0; }
+  svg { width: 16px; height: 16px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  button, input { font: inherit; color: inherit; }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; border: 1px solid transparent; border-radius: 5px; background: transparent; padding: 5px 9px; }
+  button:not(:disabled):hover { background: var(--field); cursor: pointer; }
+  button:disabled { opacity: .56; }
+  button[aria-pressed="true"], .accent { background: var(--tint); color: var(--accent); }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .titlebar { height: 44px; display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  .tabs, .remote-tab { display: flex; align-items: center; gap: 3px; min-width: 0; }
+  .tabs button { white-space: nowrap; }
+  .tabs button[aria-current="page"] { background: var(--surface); color: var(--accent); border-color: var(--line); }
+  .remote-tab button:first-child, #remote-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .icon { width: 32px; flex: none; padding: 0; }
+  .options { margin-left: auto; position: relative; }
+  .options summary { display: grid; place-items: center; height: 32px; list-style: none; cursor: pointer; border-radius: 5px; }
+  .options summary:hover { background: var(--field); }
+  .menu { position: absolute; z-index: 1; right: 0; top: 35px; min-width: 190px; padding: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--bar); }
+  .menu button { display: flex; justify-content: start; width: 100%; }
+  .toolbar { height: 48px; padding: 6px 9px; border-bottom: 1px solid var(--line); }
+  .address, .session-tools { display: flex; align-items: center; gap: 7px; min-height: 34px; }
+  .address { padding-left: 9px; background: var(--field); border: 1px solid var(--line); border-radius: 5px; color: var(--muted); }
+  .address input { width: 100%; min-width: 0; flex: 1; border: 0; background: transparent; color: var(--text); padding: 6px 4px; }
+  .address input::placeholder { color: var(--muted); opacity: 1; }
+  .address button { color: var(--accent); border-left-color: var(--line); border-radius: 0; white-space: nowrap; }
+  #remote-address { flex: 1; color: var(--muted); padding-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.session { background: var(--field); }
+  .home { min-height: 325px; }
+  .local { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 16px 22px; padding: 30px 14px 27px; }
+  .local h1 { font-size: 23px; font-weight: 640; letter-spacing: -.025em; line-height: 1.2; }
+  .local p { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .dot[data-ready="true"] { background: var(--good); }
+  .local button { border-color: #756194; }
+  .library, .updates { min-width: 0; padding: 0 17px 26px; }
+  .filters { display: flex; align-items: center; gap: 13px; min-height: 36px; border-bottom: 1px solid var(--line); }
+  .filters button { border-radius: 0; border: 0; border-bottom: 2px solid transparent; padding-inline: 4px; font-size: 13px; color: var(--muted); }
+  .filters button[aria-pressed="true"] { border-bottom-color: var(--accent); background: transparent; color: var(--accent); }
+  ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 8px; list-style: none; margin: 11px 0 0; padding: 0; }
+  li { display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--bar); }
+  li .connect-device { flex: 1; justify-content: start; gap: 8px; padding-inline: 9px; min-height: 46px; min-width: 0; text-align: start; }
+  .device-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li svg { color: var(--muted); }
+  li .star { color: var(--accent); width: 12px; height: 12px; }
+  li .icon { margin-right: 3px; }
+  #empty, .updates p { color: var(--muted); margin-top: 11px; }
+  .updates h2 { font-size: 18px; }
+  .updates .actions { margin-top: 14px; }
+  footer { padding: 7px 17px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  footer:empty { display: none; }
+  dialog { width: min(360px, calc(100% - 30px)); padding: 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); }
+  dialog::backdrop { background: #101014bb; }
+  dialog h2 { font-size: 16px; }
+  dialog label { display: grid; gap: 4px; margin-block: 12px; }
+  dialog input { width: 100%; border: 1px solid var(--line); border-radius: 4px; background: var(--field); padding: 8px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 10px; }
+  .destructive { color: var(--danger); }
+  @media (forced-colors: active) {
+    button[aria-current="page"], button[aria-pressed="true"] { border-color: Highlight; color: Highlight; }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 12h4m2-4h2a4 4 0 0 1 0 8h-2M8 8H6a4 4 0 0 0 0 8h2"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.8-5.4 2.8 1-6-4.4-4.3 6.1-.9Z"/></symbol>
+</svg>
+<header class="titlebar">
+  <nav class="tabs" aria-label="Sessões">
+    <button type="button" id="home-tab" data-action="home" aria-current="page"><svg aria-hidden="true"><use href="#monitor"/></svg> Nova conexão</button>
+    <div id="remote-tab" class="remote-tab" hidden>
+      <button type="button" id="session-tab" data-action="session"><svg aria-hidden="true"><use href="#monitor"/></svg><span id="remote-name"></span></button>
+      <button type="button" class="icon" data-action="end_session" aria-label="Encerrar e fechar a sessão"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+    </div>
+  </nav>
+  <details class="options" id="menu">
+    <summary class="icon" aria-label="Menu OneDesk"><svg aria-hidden="true"><use href="#more"/></svg></summary>
+    <div class="menu">
+      <button type="button" data-action="updates">Atualizações</button>
+      <button type="button" data-action="name_connection">Nome para salvar…</button>
+      <button type="button" data-action="revoke" class="destructive">Revogar convites</button>
+      <button type="button" data-action="about">Sobre o OneDesk</button>
+      <button type="button" data-action="exit">Finalizar OneDesk</button>
+    </div>
+  </details>
+</header>
+<div class="toolbar">
+  <form class="address" id="connection">
+    <svg aria-hidden="true"><use href="#link"/></svg>
+    <input id="invite" aria-label="Convite remoto" placeholder="Cole o convite do outro computador" maxlength="512" autocomplete="off" spellcheck="false" required>
+    <button type="button" data-action="paste">Colar e conectar</button>
+    <button type="submit" class="icon" aria-label="Conectar"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+  </form>
+  <div class="session-tools" id="session-tools" hidden>
+    <span id="remote-address"></span>
+    <button type="button" data-action="scale" id="scale">Tamanho original</button>
+    <button type="button" data-action="control" id="control" aria-label="Pausar ou retomar o controle remoto">Controle remoto</button>
+  </div>
+</div>
+<main id="home" class="home">
+  <section class="local" aria-labelledby="local-title">
+    <div><h1 id="local-title">Este computador</h1><p><span class="dot" id="dot"></span><span id="sharing">Preparando convite…</span></p></div>
+    <button type="button" class="accent" data-action="copy_invite" id="copy" disabled><svg aria-hidden="true"><use href="#link"/></svg> Convidar</button>
+    <button type="button" data-action="retry" id="retry" hidden>Tentar de novo</button>
+    <button type="button" data-action="end_incoming" id="incoming" class="destructive" hidden>Encerrar acesso recebido</button>
+  </section>
+  <section class="library" id="library" aria-label="Computadores salvos">
+    <div class="filters" role="group" aria-label="Filtrar computadores">
+      <button type="button" data-filter="all" aria-pressed="true">Computadores</button>
+      <button type="button" data-filter="favorites" aria-pressed="false">Favoritos</button>
+    </div>
+    <ul id="devices"></ul>
+    <p id="empty">Os computadores aparecem aqui após a primeira conexão.</p>
+  </section>
+  <section class="updates" id="updates" aria-label="Atualizações" hidden>
+    <h2>Atualizações</h2>
+    <p id="update-versions"></p>
+    <p id="update-status" role="status"></p>
+    <p id="update-hint"></p>
+    <div class="actions"><button type="button" data-action="home">Voltar</button><button type="button" data-action="apply_update" id="update-button" class="accent"></button></div>
+  </section>
+  <footer id="status" role="status"></footer>
+</main>
+<dialog id="device-menu" aria-labelledby="device-title">
+  <h2 id="device-title"></h2>
+  <div class="actions">
+    <button type="button" data-action="close_dialog">Fechar</button>
+    <button type="button" data-action="favorite" id="favorite-button">Favoritar</button>
+    <button type="button" data-action="edit_device">Renomear</button>
+    <button type="button" data-action="remove" class="destructive">Remover</button>
+  </div>
+</dialog>
+<dialog id="name-dialog" aria-labelledby="name-title">
+  <form id="name-form">
+    <h2 id="name-title"></h2>
+    <label>Nome do computador<input id="name-input" maxlength="60" autocomplete="off"></label>
+    <div class="actions"><button type="button" data-action="close_dialog">Cancelar</button><button type="submit" class="accent">Salvar nome</button></div>
+  </form>
+</dialog>
+<script>
+  (() => {
+    const get = id => document.getElementById(id);
+    const send = (action, values = {}) => window.ipc.postMessage(JSON.stringify({action, ...values}));
+    const setText = (id, value) => { if (get(id).textContent !== value) get(id).textContent = value; };
+    const display = (id, show) => { get(id).hidden = !show; };
+    const icon = (name, className = '') => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const use = document.createElementNS(svg.namespaceURI, 'use');
+      use.setAttribute('href', '#' + name);
+      svg.setAttribute('aria-hidden', 'true');
+      if (className) svg.setAttribute('class', className);
+      svg.append(use);
+      return svg;
+    };
+    let devices = [];
+    let signature = '';
+    let favoritesOnly = false;
+    let viewing = false;
+    let selected = null;
+    let editingDevice = false;
+    let connectionName = '';
+
+    function renderDevices() {
+      const visible = favoritesOnly ? devices.filter(device => device.favorite) : devices;
+      get('devices').replaceChildren();
+      for (const device of visible) {
+        const li = document.createElement('li');
+        const open = document.createElement('button');
+        const label = document.createElement('span');
+        open.type = 'button';
+        open.className = 'connect-device';
+        open.disabled = viewing;
+        open.setAttribute('aria-label', 'Reconectar a ' + device.name);
+        label.className = 'device-name';
+        label.textContent = device.name;
+        open.append(icon('monitor'), label);
+        if (device.favorite) open.append(icon('star', 'star'));
+        open.append(icon('open'));
+        open.addEventListener('click', () => send('reconnect', {id: device.id}));
+        const menu = document.createElement('button');
+        menu.type = 'button';
+        menu.className = 'icon';
+        menu.setAttribute('aria-label', 'Opções de ' + device.name);
+        menu.append(icon('more'));
+        menu.addEventListener('click', () => {
+          selected = device;
+          setText('device-title', device.name);
+          setText('favorite-button', device.favorite ? 'Remover dos favoritos' : 'Favoritar');
+          get('device-menu').showModal();
+        });
+        li.append(open, menu);
+        get('devices').append(li);
+      }
+      setText('empty', favoritesOnly ? 'Nenhum favorito.' : 'Os computadores aparecem aqui após a primeira conexão.');
+      display('empty', visible.length === 0);
+    }
+
+    window.renderOneDesk = state => {
+      document.body.classList.toggle('session', state.session);
+      display('home', !state.session);
+      display('menu', !state.session);
+      display('connection', !state.session);
+      display('session-tools', state.session);
+      display('remote-tab', state.viewing);
+      get('home-tab').toggleAttribute('aria-current', !state.session);
+      get('session-tab').toggleAttribute('aria-current', state.session);
+      if (state.session) get('session-tab').setAttribute('aria-current', 'page');
+      else get('home-tab').setAttribute('aria-current', 'page');
+      setText('remote-name', state.caption || 'Sessão');
+      setText('remote-address', state.address || 'Computador remoto');
+      setText('scale', state.enlarged ? 'Ajustar à janela' : 'Tamanho original');
+      get('scale').disabled = !state.connected;
+      get('control').disabled = !state.connected;
+      get('control').setAttribute('aria-pressed', state.controlActive);
+      setText('control', state.controlActive ? 'Controle ativo' : 'Ativar controle');
+      get('connection').querySelectorAll('input,button').forEach(input => { input.disabled = state.viewing; });
+      get('copy').disabled = !state.inviteReady;
+      get('dot').dataset.ready = String(state.inviteReady);
+      setText('sharing', state.sharing);
+      display('retry', state.retry);
+      display('incoming', state.incoming);
+      setText('status', state.status);
+      if (viewing && state.connected) {
+        get('invite').value = '';
+        connectionName = '';
+      }
+      const nextSignature = JSON.stringify([state.devices, state.viewing]);
+      viewing = state.viewing;
+      if (signature !== nextSignature) {
+        devices = state.devices;
+        signature = nextSignature;
+        renderDevices();
+      }
+      display('library', !state.updatesOpen);
+      display('updates', state.updatesOpen);
+      setText('update-versions', state.updates.versions);
+      setText('update-status', state.updates.status);
+      setText('update-hint', state.updates.hint);
+      setText('update-button', state.updates.action);
+      get('update-button').disabled = !state.updates.enabled;
+    };
+
+    get('connection').addEventListener('submit', event => {
+      event.preventDefault();
+      send('connect', {invite: get('invite').value, name: connectionName});
+    });
+    get('name-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const name = get('name-input').value.trim();
+      if (editingDevice && !name) return;
+      if (editingDevice) send('rename', {id: selected.id, name});
+      else connectionName = name;
+      get('name-dialog').close();
+    });
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) {
+        if (!event.target.closest('#menu')) get('menu').open = false;
+        return;
+      }
+      if (button.dataset.filter) {
+        favoritesOnly = button.dataset.filter === 'favorites';
+        document.querySelectorAll('[data-filter]').forEach(filter => filter.setAttribute('aria-pressed', filter === button));
+        renderDevices();
+        return;
+      }
+      const action = button.dataset.action;
+      if (!action) return;
+      get('menu').open = false;
+      if (action === 'close_dialog') button.closest('dialog').close();
+      else if (action === 'favorite' || action === 'remove') {
+        get('device-menu').close();
+        send(action, {id: selected.id});
+      } else if (action === 'edit_device' || action === 'name_connection') {
+        editingDevice = action === 'edit_device';
+        if (editingDevice) get('device-menu').close();
+        setText('name-title', editingDevice ? 'Renomear computador' : 'Nome para salvar');
+        get('name-input').required = editingDevice;
+        get('name-input').value = editingDevice ? selected.name : connectionName;
+        get('name-dialog').showModal();
+        get('name-input').select();
+      } else send(action);
+    });
+    send('ready');
+  })();
+</script>
+</body>
+</html>

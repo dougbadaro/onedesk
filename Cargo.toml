@@ -1,8 +1,8 @@
 [package]
 name = "onedesk"
-version = "0.5.35"
+version = "0.5.36"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.92"
 
 [workspace]
 members = ["mobile/android/native"]
@@ -28,9 +28,11 @@ tokio = { version = "1", features = ["io-util", "rt-multi-thread", "time"] }
 dxgi-capture-rs = "1.2.2"
 minifb = { version = "0.28", default-features = false }
 native-windows-gui = { version = "=1.0.13", default-features = false, features = ["clipboard", "frame", "image-decoder", "image-list", "list-view", "notice", "progress-bar"] }
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 velopack = { version = "=1.2.161", default-features = false }
+wry = { version = "=0.58.3", default-features = false }
 # Use the same SDK import libraries as native-windows-gui for the shell.
 winapi = { version = "0.3", features = ["shellapi"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

@@ -115,6 +115,20 @@ impl UpdatePanel {
         self.open.get()
     }
 
+    pub(super) fn web_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "versions": self.versions.text(),
+            "status": self.status.text(),
+            "hint": self.hint.text(),
+            "action": self.action.text(),
+            "enabled": self.action.enabled(),
+        })
+    }
+
+    pub(super) fn run_action(&self, session_active: bool) -> bool {
+        self.action_clicked(self.action.handle, session_active)
+    }
+
     pub(super) fn hide(&self) {
         self.show(false);
     }

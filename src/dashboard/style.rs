@@ -5,7 +5,7 @@ use std::{mem::size_of, ptr::null_mut};
 use native_windows_gui as nwg;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BLACK_BRUSH, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
@@ -108,6 +108,7 @@ pub(super) struct Theme {
     session_page: Rc<Cell<bool>>,
     share_availability: Rc<Cell<Option<bool>>>,
     favorites_only: Rc<Cell<bool>>,
+    web_ready: Rc<Cell<bool>>,
     panel: Brush,
     field: Brush,
     viewport: Brush,
@@ -121,6 +122,7 @@ impl Theme {
         session_page: Rc<Cell<bool>>,
         share_availability: Rc<Cell<Option<bool>>>,
         favorites_only: Rc<Cell<bool>>,
+        web_ready: Rc<Cell<bool>>,
     ) -> Self {
         Self {
             controls: Vec::new(),
@@ -132,6 +134,7 @@ impl Theme {
             session_page,
             share_availability,
             favorites_only,
+            web_ready,
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
             viewport: Brush::new(rgb(0, 0, 0)),
@@ -141,6 +144,23 @@ impl Theme {
 
     pub(super) fn place(&mut self, handle: &nwg::ControlHandle, slot: Slot) {
         self.controls.push((handle.hwnd().unwrap().cast(), slot));
+    }
+
+    pub(super) fn legacy_controls(&self) -> Vec<HWND> {
+        self.controls
+            .iter()
+            .filter_map(|&(handle, slot)| {
+                (!matches!(slot, Slot::Viewport | Slot::Connecting)).then_some(handle)
+            })
+            .collect()
+    }
+
+    fn active_slot(&self, slot: Slot) -> Slot {
+        match slot {
+            Slot::Viewport if self.web_ready.get() => Slot::WebViewport,
+            Slot::Connecting if self.web_ready.get() => Slot::WebConnecting,
+            _ => slot,
+        }
     }
 
     pub(super) fn label(&mut self, label: &nwg::Label, tone: LabelTone) {
@@ -158,14 +178,13 @@ impl Theme {
     pub(super) fn bind(self, window: &nwg::Window) -> Result<nwg::RawEventHandler, nwg::NwgError> {
         let hwnd = window.handle.hwnd().unwrap().cast();
         window.set_icon(Some(&self.mark));
-        set_caption_colors(hwnd);
         self.resize(hwnd);
         let handler =
             nwg::bind_raw_event_handler(&window.handle, 0x10000, move |hwnd, message, w, l| {
                 let hwnd = hwnd.cast();
                 match message {
-                    WM_NCCALCSIZE if w != 0 => Some(0),
-                    WM_NCHITTEST => Some(self.hit_test(hwnd, l)),
+                    WM_NCCALCSIZE if w != 0 && !self.web_ready.get() => Some(0),
+                    WM_NCHITTEST if !self.web_ready.get() => Some(self.hit_test(hwnd, l)),
                     WM_SIZE if w != SIZE_MINIMIZED as usize => {
                         self.resize(hwnd);
                         None
@@ -173,7 +192,7 @@ impl Theme {
                     WM_GETMINMAXINFO if l != 0 => {
                         // Windows supplies the structure and its default maximum size.
                         let limits = unsafe { &mut *(l as *mut MINMAXINFO) };
-                        set_minimum_size(hwnd, limits);
+                        set_minimum_size(hwnd, limits, !self.web_ready.get());
                         Some(0)
                     }
                     WM_ERASEBKGND => {
@@ -288,17 +307,7 @@ impl Theme {
                     _ => None,
                 }
             })?;
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            );
-        }
+        refresh_caption(hwnd);
         Ok(handler)
     }
 
@@ -356,7 +365,7 @@ impl Theme {
             if positions.is_null() {
                 return;
             }
-            let rect = metrics.rect(slot);
+            let rect = metrics.rect(self.active_slot(slot));
             positions = unsafe {
                 DeferWindowPos(
                     positions,
@@ -392,12 +401,25 @@ impl Theme {
             }
             return;
         }
+        if self.web_ready.get() {
+            unsafe {
+                FillRect(dc, &metrics.client, self.canvas.handle);
+                if self.session_page.get() {
+                    FillRect(dc, &metrics.rect(Slot::WebViewport), self.viewport.handle);
+                }
+            }
+            return;
+        }
         unsafe {
             FillRect(dc, &metrics.client, self.canvas.handle);
             FillRect(dc, &metrics.rect(Slot::Toolbar), self.toolbar.handle);
             FillRect(dc, &metrics.rect(Slot::ConnectionBar), self.field.handle);
             if self.session_page.get() {
-                FillRect(dc, &metrics.rect(Slot::Viewport), self.viewport.handle);
+                FillRect(
+                    dc,
+                    &metrics.rect(self.active_slot(Slot::Viewport)),
+                    self.viewport.handle,
+                );
             }
             let mut title_edge = metrics.rect(Slot::Toolbar);
             title_edge.top = title_edge.bottom - 1;
@@ -701,7 +723,7 @@ impl Metrics {
     }
 }
 
-fn set_minimum_size(hwnd: HWND, limits: &mut MINMAXINFO) {
+fn set_minimum_size(hwnd: HWND, limits: &mut MINMAXINFO, custom_chrome: bool) {
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let mut bounds = RECT {
         right: MIN_SIZE.0 * dpi as i32 / 96,
@@ -711,6 +733,9 @@ fn set_minimum_size(hwnd: HWND, limits: &mut MINMAXINFO) {
     unsafe { AdjustWindowRectExForDpi(&mut bounds, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
     limits.ptMinTrackSize.x = bounds.right - bounds.left;
     limits.ptMinTrackSize.y = bounds.bottom - bounds.top;
+    if !custom_chrome {
+        return;
+    }
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -729,8 +754,33 @@ fn set_minimum_size(hwnd: HWND, limits: &mut MINMAXINFO) {
     }
 }
 
+pub(super) fn refresh_caption(hwnd: HWND) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+    set_caption_colors(hwnd);
+}
+
 fn set_caption_colors(hwnd: HWND) {
-    let (background, text) = if high_contrast() {
+    let contrast = high_contrast();
+    let dark = i32::from(!contrast);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
+    }
+    let (background, text) = if contrast {
         (u32::MAX, u32::MAX) // DWMWA_COLOR_DEFAULT
     } else {
         (TOOLBAR, TEXT)

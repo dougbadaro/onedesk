@@ -20,7 +20,7 @@ $dist = (New-Item -ItemType Directory -Force -Path (Join-Path $OutputDirectory '
 Copy-Item -LiteralPath $binary -Destination (Join-Path $packDir 'OneDesk.exe') -Force
 
 & $Vpk pack --packId $packageId --packVersion $Version --packDir $packDir --mainExe OneDesk.exe `
-    --packTitle OneDesk --icon $icon --outputDir $dist --delta None --shortcuts StartMenuRoot --runtime win-x64
+    --packTitle OneDesk --icon $icon --outputDir $dist --delta None --shortcuts StartMenuRoot --runtime win-x64 --framework webview2
 if ($LASTEXITCODE -ne 0) { throw "Velopack falhou com código $LASTEXITCODE." }
 
 $stableSetup = Join-Path $dist 'OneDesk-Setup.exe'

@@ -20,6 +20,7 @@ mod menu;
 mod style;
 mod tray;
 mod update_panel;
+mod web;
 use layout::{INITIAL_SIZE, Layout, Slot};
 use style::{ButtonTone, LabelTone, LibrarySurface, Theme};
 use update_panel::UpdatePanel;
@@ -51,6 +52,12 @@ pub fn run(background: bool) -> Result<()> {
         nwg::full_bind_event_handler(&dashboard.window.handle, move |event, data, handle| {
             if let Some(panel) = weak.upgrade() {
                 panel.event(event, data, handle);
+                if matches!(
+                    event,
+                    nwg::Event::OnNotice | nwg::Event::OnButtonClick | nwg::Event::OnWindowClose
+                ) {
+                    panel.sync_web();
+                }
             }
         });
     let tray_target = Rc::downgrade(&dashboard);
@@ -72,6 +79,12 @@ pub fn run(background: bool) -> Result<()> {
                 panel.show_window();
             } else if message == WM_TIMER && w == SHARE_RETRY_TIMER {
                 panel.start_sharing();
+                panel.sync_web();
+            } else if message == web::COMMAND {
+                panel.process_web_commands();
+            } else if message == windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE {
+                panel.resize_web();
+                return None;
             } else if message == WM_ENDSESSION && w != 0 {
                 nwg::stop_thread_dispatch();
             } else {
@@ -117,6 +130,7 @@ pub fn run(background: bool) -> Result<()> {
     // replaces the executable, including when installation starts remotely.
     dashboard.viewer.borrow_mut().take();
     dashboard.host.borrow_mut().take();
+    dashboard.web.borrow_mut().take();
     for handler in enter_handlers {
         nwg::unbind_raw_event_handler(&handler)?;
     }
@@ -127,6 +141,10 @@ pub fn run(background: bool) -> Result<()> {
 }
 
 struct Dashboard {
+    web: RefCell<Option<web::Panel>>,
+    web_attempted: Cell<bool>,
+    web_ready: Rc<Cell<bool>>,
+    legacy_controls: Vec<windows_sys::Win32::Foundation::HWND>,
     tray: tray::Tray,
     window: nwg::Window,
     opened: Cell<bool>,
@@ -146,6 +164,7 @@ struct Dashboard {
     stop_viewing: nwg::Button,
     session_zoom: Cell<bool>,
     session_caption: RefCell<String>,
+    session_control_state: Cell<bool>,
     session_endpoint: Cell<Option<iroh::EndpointId>>,
     session_page: Rc<Cell<bool>>,
     _device_icons: [nwg::ImageList; 2],
@@ -213,12 +232,14 @@ impl Dashboard {
         let session_page = Rc::new(Cell::new(false));
         let share_availability = Rc::new(Cell::new(None));
         let favorites_only = Rc::new(Cell::new(false));
+        let web_ready = Rc::new(Cell::new(false));
         let mut theme = Theme::new(
             icon(include_bytes!("../assets/windows/onedesk.ico"), 32)?,
             library_surface.clone(),
             session_page.clone(),
             share_availability.clone(),
             favorites_only.clone(),
+            web_ready.clone(),
         );
         use ButtonTone::{Quiet, Secondary};
         use LabelTone::{FooterText, LocalMuted, LocalText, ToolbarText};
@@ -392,6 +413,10 @@ impl Dashboard {
         )?;
         let devices = vault.devices()?;
         let dashboard = Self {
+            web: RefCell::new(None),
+            web_attempted: Cell::new(false),
+            web_ready,
+            legacy_controls: theme.legacy_controls(),
             tray,
             opened: Cell::new(false),
             join,
@@ -424,6 +449,7 @@ impl Dashboard {
             stop_viewing,
             session_zoom: Cell::new(false),
             session_caption: RefCell::new(String::new()),
+            session_control_state: Cell::new(false),
             session_endpoint: Cell::new(None),
             session_page,
             stop,
@@ -616,6 +642,7 @@ impl Dashboard {
             self.window.set_visible(true);
         }
         unsafe { SetForegroundWindow(hwnd) };
+        self.open_web(hwnd);
     }
 
     fn tray_action(&self, action: tray::Action) {
@@ -669,19 +696,7 @@ impl Dashboard {
                 self.refresh_buttons();
                 self.refresh_library_visibility();
             }
-            Action::Revoke => {
-                if self.confirm(
-                    "Revogar acessos anteriores",
-                    "Os computadores pareados com este PC precisarão de um novo convite. Revogar agora?",
-                ) {
-                    match self.vault.reset_invitations() {
-                        Ok(()) => self.restart_sharing(),
-                        Err(error) => self
-                            .status
-                            .set_text(&format!("Não foi possível revogar: {error}")),
-                    }
-                }
-            }
+            Action::Revoke => self.revoke_invitations(),
             Action::LocalInfo => {
                 let address = self.outgoing.borrow().as_deref().and_then(device_address);
                 let message = address.map_or_else(
@@ -803,6 +818,20 @@ impl Dashboard {
         self.start_sharing();
     }
 
+    fn revoke_invitations(&self) {
+        if self.confirm(
+            "Revogar acessos anteriores",
+            "Os computadores pareados com este PC precisarão de um novo convite. Revogar agora?",
+        ) {
+            match self.vault.reset_invitations() {
+                Ok(()) => self.restart_sharing(),
+                Err(error) => self
+                    .status
+                    .set_text(&format!("Não foi possível revogar: {error}")),
+            }
+        }
+    }
+
     fn job(&self, kind: SessionKind) -> &RefCell<Option<Job>> {
         match kind {
             SessionKind::Share => &self.host,
@@ -831,6 +860,7 @@ impl Dashboard {
         self.session_address.set_text(&address);
         self.session_endpoint.set(device_endpoint(&invitation));
         self.session_zoom.set(false);
+        self.session_control_state.set(false);
         self.viewer_connected.set(false);
         self.session_scale.set_text("Ajustar tela à janela");
         let remember = name.map(|name| Device {
@@ -968,6 +998,7 @@ impl Dashboard {
                         self.status.set_text(&error);
                     }
                 }
+                EngineEvent::ViewControl(active) => self.session_control_state.set(active),
                 EngineEvent::Connected | EngineEvent::Closed => {}
             }
         }
@@ -994,6 +1025,10 @@ impl Dashboard {
         let Some(index) = self.selected_device() else {
             return;
         };
+        self.forget_device_at(index);
+    }
+
+    fn forget_device_at(&self, index: usize) {
         if !self.confirm(
             "Remover computador",
             "Remover este computador da lista de conexões salvas?",
@@ -1045,7 +1080,9 @@ impl Dashboard {
                 *self.devices.borrow_mut() = devices;
                 self.rename_target.take();
                 self.refresh_list();
-                self.list.set_focus();
+                if !self.web_ready.get() {
+                    self.list.set_focus();
+                }
                 self.status.set_text("Computador renomeado.");
             }
             Err(error) => self
@@ -1396,6 +1433,7 @@ enum EngineEvent {
     ControlActive,
     ControlEnded,
     Connected,
+    ViewControl(bool),
     Remember(Option<Device>),
     Error(String),
     Closed,
@@ -1511,6 +1549,9 @@ fn read_engine(
                 "Controle remoto ativo." => EngineEvent::ControlActive,
                 "Controle remoto encerrado." => EngineEvent::ControlEnded,
                 "Tela conectada." => EngineEvent::Connected,
+                _ if line.starts_with("Estado da aba: OneDesk · ") => EngineEvent::ViewControl(
+                    line.starts_with("Estado da aba: OneDesk · Controle ativo"),
+                ),
                 _ if Invitation::recognizes(&line) => EngineEvent::Invite(line),
                 _ if errors && !line.is_empty() => {
                     EngineEvent::Error(line.chars().take(250).collect())

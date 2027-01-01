@@ -1,6 +1,7 @@
 pub(super) const INITIAL_SIZE: (i32, i32) = (1060, 620);
 pub(super) const MIN_SIZE: (i32, i32) = (760, 460);
 pub(super) const TITLE_HEIGHT: i32 = 30;
+pub(super) const WEB_SESSION_HEIGHT: i32 = 92;
 pub(super) const DEVICE_TILE_SIZE: (i32, i32) = (208, 46);
 pub(super) const DEVICE_TILE_GAP: i32 = 8;
 
@@ -21,6 +22,8 @@ pub(super) enum Slot {
     SessionControl,
     Viewport,
     Connecting,
+    WebViewport,
+    WebConnecting,
     ConnectionBar,
     InviteLabel,
     Invite,
@@ -97,6 +100,11 @@ impl Layout {
             SessionControl => (w - 88, TITLE_HEIGHT, 39, 32),
             Viewport => (0, 62, w, (self.height - 64).max(1)),
             Connecting => (0, (self.height + 62) / 2 - 14, w, 28),
+            WebViewport => {
+                let top = WEB_SESSION_HEIGHT;
+                (0, top, w, (self.height - top).max(1))
+            }
+            WebConnecting => (0, (self.height + WEB_SESSION_HEIGHT) / 2 - 14, w, 28),
             ConnectionBar => (0, TITLE_HEIGHT, w, 32),
             InviteLabel => (29, 34, 16, 24),
             Invite => (32, 37, w - 244, 23),
@@ -161,6 +169,8 @@ mod tests {
                 SessionControl,
                 Viewport,
                 Connecting,
+                WebViewport,
+                WebConnecting,
                 ConnectionBar,
                 InviteLabel,
                 Invite,
@@ -237,6 +247,10 @@ mod tests {
         assert_eq!(reference.rect(Toolbar), (0, 0, 1536, 30));
         assert_eq!(reference.rect(ConnectionBar), (0, 30, 1536, 32));
         assert_eq!(reference.rect(Viewport), (0, 62, 1536, 759));
+        assert_eq!(
+            reference.rect(WebViewport),
+            (0, WEB_SESSION_HEIGHT, 1536, 731)
+        );
         assert_eq!(reference.rect(LocalTitle), (604, 80, 217, 32));
         assert_eq!(reference.rect(Copy), (825, 91, 108, 30));
         assert_eq!(reference.rect(LibraryRule), (18, 175, 1500, 1));
