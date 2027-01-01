@@ -1,7 +1,6 @@
 package com.dougbadaro.onedesk;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -55,27 +54,22 @@ public final class SessionActivity extends Activity {
     private static final long BACKGROUND_TIMEOUT_MS = 90_000;
 
     private TextView sessionStatus;
-    private static final String[] VIDEO_PROFILES = {"Resposta rápida", "Equilibrado", "Mais nítido", "Nativo sem perdas", "Alternar zoom 1:1"};
-    private volatile int videoProfile;
+    private static final int NATIVE_VIDEO_PROFILE = 4;
     private long lastProfileSent = -3000;
     private ScreenView screen;
     private Viewer viewer;
     private SavedPc savedPc;
     private RemoteKeyboard keyboard;
-    private Button keyboardButton;
     private boolean keyboardShown, inForeground;
     private long clipboardSeen = System.currentTimeMillis();
     private final Handler sessionHandler = new Handler(Looper.getMainLooper());
     private int controlStatus;
-    private boolean viewOnly;
     private boolean touchEnabled;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        videoProfile = Math.max(0, Math.min(3,
-                getPreferences(MODE_PRIVATE).getInt("native_video_profile", 3)));
         savedPc = new SavedPc(this);
         String computer = getIntent().getStringExtra("computer");
         boolean saved = computer != null;
@@ -95,7 +89,6 @@ public final class SessionActivity extends Activity {
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
             keyboardShown = insets.isVisible(WindowInsetsCompat.Type.ime());
-            if (keyboardButton != null) keyboardButton.setContentDescription(keyboardAction());
             return insets;
         });
 
@@ -107,22 +100,13 @@ public final class SessionActivity extends Activity {
         sessionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button menu = sessionButton("•••", "Menu da sessão");
         menu.setOnClickListener(this::showSessionMenu);
-        keyboardButton = sessionButton("⌨", keyboardAction());
-        keyboardButton.setEnabled(false);
-        keyboardButton.setOnClickListener(ignored -> toggleKeyboard());
 
         screen = new ScreenView(this);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         viewport.addView(screen.cursorOverlay(), new FrameLayout.LayoutParams(-1, -1));
         viewport.addView(sessionStatus, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams keyboardSlot = new LinearLayout.LayoutParams(dp(48), dp(48));
-        keyboardSlot.bottomMargin = dp(2);
-        controls.addView(keyboardButton, keyboardSlot);
-        controls.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        viewport.addView(controls, new FrameLayout.LayoutParams(dp(48), -2,
+        viewport.addView(menu, new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.END | Gravity.CENTER_VERTICAL));
         keyboard = new RemoteKeyboard(this, new RemoteKeyboard.Input() {
             @Override public void text(String value) { nativeText(handle(), value); }
@@ -205,8 +189,7 @@ public final class SessionActivity extends Activity {
     private void refreshControl() {
         long active = handle();
         controlStatus = active == 0 ? 0 : nativeControlStatus(active);
-        boolean enabled = controlStatus > 0 && !viewOnly;
-        keyboardButton.setEnabled(keyboardShown || (enabled && controlStatus == 1));
+        boolean enabled = controlStatus > 0;
         if (enabled != touchEnabled) {
             if (!enabled) nativeRelease(active);
             touchEnabled = enabled;
@@ -231,12 +214,8 @@ public final class SessionActivity extends Activity {
         popup.setBackgroundDrawable(panel);
         popup.setOutsideTouchable(true);
         popup.setElevation(dp(8));
-        addSessionAction(items, popup, keyboardAction(), keyboardButton.isEnabled(), false, this::toggleKeyboard);
-        addSessionAction(items, popup, viewOnly ? "Ativar controle" : "Só visualizar", controlStatus > 0, false, () -> {
-            viewOnly = !viewOnly;
-            refreshControl();
-        });
-        addSessionAction(items, popup, "Qualidade e tamanho da imagem", true, false, this::chooseProfile);
+        addSessionAction(items, popup, keyboardAction(), keyboardShown || (touchEnabled && controlStatus == 1),
+                false, this::toggleKeyboard);
         addSessionAction(items, popup, "Encerrar sessão", true, true, () -> complete(null));
         popup.showAsDropDown(anchor, -dp(8), 0, Gravity.END);
     }
@@ -342,32 +321,12 @@ public final class SessionActivity extends Activity {
             syncClipboard(active.nativeHandle);
             long now = SystemClock.elapsedRealtime();
             if (active.nativeHandle != 0 && now - lastProfileSent >= 3000) {
-                nativeProfile(active.nativeHandle, videoProfile + 1);
+                nativeProfile(active.nativeHandle, NATIVE_VIDEO_PROFILE);
                 lastProfileSent = now;
             }
             sessionHandler.postDelayed(this, 750);
         }
     };
-
-    private void chooseProfile() {
-        new AlertDialog.Builder(this, R.style.SessionDialog)
-                .setTitle("Qualidade de imagem")
-                .setSingleChoiceItems(VIDEO_PROFILES, videoProfile, (dialog, choice) -> {
-                    if (choice == 4) {
-                        screen.toggleActualSize();
-                        dialog.dismiss();
-                        return;
-                    }
-                    videoProfile = choice;
-                    getPreferences(MODE_PRIVATE).edit().putInt("native_video_profile", choice).apply();
-                    Viewer active = viewer;
-                    if (active != null) nativeProfile(active.nativeHandle, choice + 1);
-                    lastProfileSent = SystemClock.elapsedRealtime();
-                    dialog.dismiss();
-                })
-                .setNegativeButton("Fechar", null)
-                .show();
-    }
 
     private final class Viewer implements Runnable {
         private final String text;
@@ -408,7 +367,7 @@ public final class SessionActivity extends Activity {
                     if (cancelled) return;
                     nativeHandle = handle;
                 }
-                nativeProfile(handle, videoProfile + 1);
+                nativeProfile(handle, NATIVE_VIDEO_PROFILE);
                 nativeReceive(handle, this);
                 if (!cancelled && !savedPc.save(text)) {
                     runOnUiThread(() -> Toast.makeText(SessionActivity.this,

@@ -25,10 +25,7 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     private boolean surfaceReady;
     private boolean useHardwareCanvas = true;
     private boolean hardwareCanvasStarted;
-    private boolean actualSize;
-    private float panX, panY, lastX, lastY;
     private float cursorX = .5f, cursorY = .5f;
-    private int renderWidth, renderHeight;
     private boolean mouseDown;
     private int extraMouseButtons;
     private Pointer pointer;
@@ -68,13 +65,6 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         render();
     }
 
-    synchronized boolean toggleActualSize() {
-        actualSize = !actualSize;
-        panX = panY = 0;
-        render();
-        return actualSize;
-    }
-
     synchronized void setPointer(Pointer pointer) {
         cancelPointerGesture();
         this.pointer = pointer;
@@ -108,12 +98,6 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         if (x == cursorX && y == cursorY) return;
         cursorX = x;
         cursorY = y;
-        if (actualSize) {
-            float oldPanX = panX, oldPanY = panY;
-            panX += keepVisible(cursorPixelX(), renderWidth);
-            panY += keepVisible(cursorPixelY(), renderHeight);
-            if (panX != oldPanX || panY != oldPanY) render();
-        }
         updateCursor();
         sendCursor(0, false, 0);
     }
@@ -124,10 +108,6 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         cursorY = clamp((y - destination.top) / Math.max(1, destination.height() - 1), 0, 1);
         updateCursor();
         sendCursor(button, down, wheel);
-    }
-
-    private static float keepVisible(float position, int extent) {
-        return clamp(position, 0, Math.max(0, extent - 1)) - position;
     }
 
     private static float clamp(float value, float low, float high) {
@@ -149,18 +129,7 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouseTouch(event);
             return remoteTouch(event);
         }
-        if (!actualSize || image == null) return super.onTouchEvent(event);
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            lastX = event.getX();
-            lastY = event.getY();
-        } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            panX += event.getX() - lastX;
-            panY += event.getY() - lastY;
-            lastX = event.getX();
-            lastY = event.getY();
-            render();
-        }
-        return true;
+        return super.onTouchEvent(event);
     }
 
     private boolean remoteTouch(MotionEvent event) {
@@ -250,25 +219,13 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         if (canvas == null) return;
         try {
             canvas.drawColor(0xff1b1b1b);
-            renderWidth = canvas.getWidth();
-            renderHeight = canvas.getHeight();
             if (image != null) {
-                double scale = actualSize ? 1 : Math.min((double) canvas.getWidth() / image.getWidth(),
+                double scale = Math.min((double) canvas.getWidth() / image.getWidth(),
                         (double) canvas.getHeight() / image.getHeight());
                 int width = (int) (image.getWidth() * scale);
                 int height = (int) (image.getHeight() * scale);
-                float maxX = Math.max(0, width - canvas.getWidth()) / 2f;
-                float maxY = Math.max(0, height - canvas.getHeight()) / 2f;
-                if (actualSize && pointer != null) {
-                    panX += keepVisible((renderWidth - width) / 2f + panX
-                            + cursorX * (width - 1), renderWidth);
-                    panY += keepVisible((renderHeight - height) / 2f + panY
-                            + cursorY * (height - 1), renderHeight);
-                }
-                panX = clamp(panX, -maxX, maxX);
-                panY = clamp(panY, -maxY, maxY);
-                int left = (canvas.getWidth() - width) / 2 + Math.round(panX);
-                int top = (canvas.getHeight() - height) / 2 + Math.round(panY);
+                int left = (canvas.getWidth() - width) / 2;
+                int top = (canvas.getHeight() - height) / 2;
                 destination.set(left, top, left + width, top + height);
                 canvas.drawBitmap(image, null, destination, paint);
             }

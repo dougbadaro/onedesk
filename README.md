@@ -38,11 +38,11 @@ Para verificar os binários antes de disponibilizá-los, anote a tag com uma lin
 
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, escolha **Finalizar OneDesk** na bandeja do Windows. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
-A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O modo internet usa JPEG. No tablet ou celular, abra **Menu da sessão → Qualidade e tamanho da imagem** para escolher **Resposta rápida** (até 640 × 360), **Equilibrado** (até 960 × 540) ou **Mais nítido** (até 1280 × 720). O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
+A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O vídeo pode usar JPEG ou o modo nativo sem perdas. O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 
 ## Controlar um PC Windows
 
-Clique na imagem da sessão para enviar ao PC remoto as teclas recebidas pela janela do OneDesk. A tecla **Windows** e atalhos de sistema, como **Alt+Tab**, ficam no PC local. Clique fora da imagem ou mude de janela para voltar ao teclado local. O botão de controle na barra da sessão pausa ou retoma o controle.
+Clique na imagem da sessão para encaminhar as teclas ao PC remoto, incluindo **Windows** e **Alt+Tab** enquanto a imagem estiver com foco e o controle estiver ativo. Clique fora da imagem ou pressione **F6** para liberar o teclado local. Atalhos protegidos pelo sistema, como **Ctrl+Alt+Del**, dependem dos mecanismos do Windows.
 
 Computadores que ainda usam convites antigos de visualização precisam de um novo convite para habilitar o controle.
 
@@ -75,4 +75,4 @@ Com Windows e Android na versão 0.5.25 ou posterior, você também pode copiar 
 
 No Android, cada PC é salvo após receber o primeiro quadro. Em **Computadores recentes**, toque no cartão para reconectar ou use **Renomear** e **Remover** no computador escolhido.
 
-O Android solicita **Nativo sem perdas** por padrão. No menu lateral, abra **Qualidade e tamanho da imagem** para escolher o perfil ou alternar o zoom **1:1**. No modo **Só visualizar**, arraste a imagem em 1:1 para ver outras partes da tela. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG.
+O Android solicita **Nativo sem perdas** automaticamente. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG. Use o botão de três pontos para abrir ou fechar o teclado virtual ou encerrar a sessão.
