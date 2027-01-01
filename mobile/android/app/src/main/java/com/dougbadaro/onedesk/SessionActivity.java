@@ -21,7 +21,8 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
+import android.widget.PopupWindow;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -216,24 +217,51 @@ public final class SessionActivity extends Activity {
 
     private void showSessionMenu(View anchor) {
         refreshControl();
-        PopupMenu popup = new PopupMenu(this, anchor, Gravity.END);
-        popup.getMenu().add(0, 1, 0, keyboardAction()).setEnabled(keyboardButton.isEnabled());
-        popup.getMenu().add(0, 2, 0, viewOnly ? "Ativar controle" : "Só visualizar").setEnabled(controlStatus > 0);
-        popup.getMenu().add(0, 3, 0, "Qualidade e tamanho da imagem");
-        popup.getMenu().add(0, 6, 0, "Encerrar sessão");
-        popup.setOnMenuItemClickListener(item -> {
-            switch (item.getItemId()) {
-                case 1: toggleKeyboard(); return true;
-                case 2:
-                    viewOnly = !viewOnly;
-                    refreshControl();
-                    return true;
-                case 3: chooseProfile(); return true;
-                case 6: complete(null); return true;
-                default: return false;
-            }
+        LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        items.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(items);
+        int width = Math.min(dp(272), Math.max(1, anchor.getRootView().getWidth() - dp(16)));
+        PopupWindow popup = new PopupWindow(scroll, width, -2, true);
+        GradientDrawable panel = new GradientDrawable();
+        panel.setColor(0xff202025);
+        panel.setCornerRadius(dp(8));
+        panel.setStroke(dp(1), 0xff45414f);
+        popup.setBackgroundDrawable(panel);
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(8));
+        addSessionAction(items, popup, keyboardAction(), keyboardButton.isEnabled(), false, this::toggleKeyboard);
+        addSessionAction(items, popup, viewOnly ? "Ativar controle" : "Só visualizar", controlStatus > 0, false, () -> {
+            viewOnly = !viewOnly;
+            refreshControl();
         });
-        popup.show();
+        addSessionAction(items, popup, "Qualidade e tamanho da imagem", true, false, this::chooseProfile);
+        addSessionAction(items, popup, "Encerrar sessão", true, true, () -> complete(null));
+        popup.showAsDropDown(anchor, -dp(8), 0, Gravity.END);
+    }
+
+    private void addSessionAction(LinearLayout items, PopupWindow popup, String label,
+                                  boolean enabled, boolean destructive, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setMinHeight(dp(48));
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setTextColor(!enabled ? 0xff908b9d : destructive ? 0xffffa7b4 : 0xfff0edf5);
+        button.setEnabled(enabled);
+        button.setStateListAnimator(null);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xffffffff);
+        mask.setCornerRadius(dp(5));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30cfb9ff), null, mask));
+        button.setOnClickListener(ignored -> {
+            popup.dismiss();
+            action.run();
+        });
+        items.addView(button, new LinearLayout.LayoutParams(-1, -2));
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -322,7 +350,7 @@ public final class SessionActivity extends Activity {
     };
 
     private void chooseProfile() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.SessionDialog)
                 .setTitle("Qualidade de imagem")
                 .setSingleChoiceItems(VIDEO_PROFILES, videoProfile, (dialog, choice) -> {
                     if (choice == 4) {

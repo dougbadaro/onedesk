@@ -85,6 +85,7 @@ pub fn run(background: bool) -> Result<()> {
         style::bind_viewport(&dashboard.viewport.handle)?,
         style::bind_enter(&dashboard.entered.handle, &dashboard.connect)?,
         style::bind_enter(&dashboard.name.handle, &dashboard.connect)?,
+        style::bind_enter(&dashboard.rename_field.handle, &dashboard.save_rename)?,
         style::bind_enter(&dashboard.list.handle, &dashboard.join)?,
         nwg::bind_raw_event_handler(
             &dashboard.entered.handle,
@@ -159,6 +160,11 @@ struct Dashboard {
     share_state: nwg::Label,
     share_availability: Rc<Cell<Option<bool>>>,
     join: nwg::Button,
+    rename: nwg::Button,
+    rename_field: nwg::TextInput,
+    save_rename: nwg::Button,
+    cancel_rename: nwg::Button,
+    rename_target: RefCell<Option<String>>,
     forget: nwg::Button,
     entered: nwg::TextInput,
     name: nwg::TextInput,
@@ -255,6 +261,24 @@ impl Dashboard {
             LocalMuted,
         )?;
         let name = input(&window, &mut theme, "Ex.: PC da loja", Name, 60, &body)?;
+        let rename_label = self::label(
+            &window,
+            &mut theme,
+            "Novo nome do computador",
+            RenameField,
+            &body,
+            LocalMuted,
+        )?;
+        rename_label.set_visible(false);
+        chrome_labels.push(rename_label);
+        let rename_field = input(
+            &window,
+            &mut theme,
+            "Novo nome do computador",
+            RenameField,
+            60,
+            &body,
+        )?;
 
         let minimize = button(&window, &mut theme, "Minimizar", Minimize, &glyph, Quiet)?;
         let maximize = button(
@@ -290,6 +314,9 @@ impl Dashboard {
         let stop_viewing = button("Encerrar e fechar sessão", StopViewing, Quiet)?;
         let retry_share = button("Tentar de novo", Copy, Secondary)?;
         let join = button("Reconectar", Reconnect, Secondary)?;
+        let rename = button("Renomear", Rename, Secondary)?;
+        let save_rename = button("Salvar nome", SaveRename, ButtonTone::Primary)?;
+        let cancel_rename = button("Cancelar", CancelRename, Quiet)?;
         let forget = button("Remover", Remove, Quiet)?;
         let stop = button("Encerrar sessão", Stop, Secondary)?;
         let recent = self::button(
@@ -368,6 +395,11 @@ impl Dashboard {
             tray,
             opened: Cell::new(false),
             join,
+            rename,
+            rename_field,
+            save_rename,
+            cancel_rename,
+            rename_target: RefCell::new(None),
             forget,
             entered,
             paste,
@@ -448,6 +480,9 @@ impl Dashboard {
         } else if (event == E::OnListViewDoubleClick && handle == self.list.handle)
             || (event == E::OnButtonClick && handle == self.join.handle)
         {
+            if self.rename_target.borrow().is_some() {
+                return;
+            }
             let selected = self
                 .selected_device()
                 .and_then(|i| self.devices.borrow().get(i).cloned());
@@ -552,6 +587,22 @@ impl Dashboard {
             self.refresh_buttons();
         } else if handle == self.forget.handle {
             self.forget_device();
+        } else if handle == self.rename.handle {
+            if let Some(device) = self
+                .selected_device()
+                .and_then(|index| self.devices.borrow().get(index).cloned())
+            {
+                self.rename_target.replace(Some(device.invitation));
+                self.rename_field.set_text(&device.name);
+                self.refresh_buttons();
+                self.rename_field.set_focus();
+            }
+        } else if handle == self.save_rename.handle {
+            self.rename_device();
+        } else if handle == self.cancel_rename.handle {
+            self.rename_target.take();
+            self.refresh_buttons();
+            self.list.set_focus();
         }
     }
 
@@ -769,6 +820,7 @@ impl Dashboard {
         if self.viewer.borrow().is_some() {
             return;
         }
+        self.rename_target.take();
         let address = device_address(&invitation).unwrap_or_default();
         let title = name
             .as_deref()
@@ -965,6 +1017,43 @@ impl Dashboard {
         }
     }
 
+    fn rename_device(&self) {
+        let mut devices = self.devices.borrow().clone();
+        let target = self.rename_target.borrow();
+        let Some(device) = devices
+            .iter_mut()
+            .find(|device| target.as_deref() == Some(device.invitation.as_str()))
+        else {
+            self.status.set_text("O computador não está mais na lista.");
+            drop(target);
+            self.rename_target.take();
+            self.refresh_buttons();
+            return;
+        };
+        drop(target);
+        let text = self.rename_field.text();
+        let name = text.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            self.status
+                .set_text("Digite um nome válido para o computador.");
+            self.rename_field.set_focus();
+            return;
+        }
+        device.name = name.to_owned();
+        match self.vault.save_devices(&devices) {
+            Ok(()) => {
+                *self.devices.borrow_mut() = devices;
+                self.rename_target.take();
+                self.refresh_list();
+                self.list.set_focus();
+                self.status.set_text("Computador renomeado.");
+            }
+            Err(error) => self
+                .status
+                .set_text(&format!("Não foi possível renomear: {error}")),
+        }
+    }
+
     fn confirm(&self, title: &str, message: &str) -> bool {
         nwg::modal_message(
             &self.window,
@@ -1107,7 +1196,7 @@ impl Dashboard {
         }
         self.session_tab.set_enabled(viewing);
         self.paste.set_enabled(!viewing);
-        self.join.set_enabled(!viewing && selected.is_some());
+        self.rename.set_enabled(!viewing && selected.is_some());
         self.forget.set_enabled(!viewing && selected.is_some());
         self.connect.set_enabled(!viewing);
         self.copy.set_visible(sharing && home);
@@ -1130,9 +1219,16 @@ impl Dashboard {
     }
 
     fn refresh_device_actions(&self, visible: bool) {
-        let selected = visible && self.selected_device().is_some();
-        for button in [&self.join, &self.forget] {
+        let editing = self.rename_target.borrow().is_some();
+        let selected = visible && !editing && self.selected_device().is_some();
+        for button in [&self.join, &self.rename, &self.forget] {
             button.set_visible(selected);
+        }
+        self.join
+            .set_enabled(selected && self.viewer.borrow().is_none());
+        self.rename_field.set_visible(visible && editing);
+        for button in [&self.save_rename, &self.cancel_rename] {
+            button.set_visible(visible && editing);
         }
     }
 }
