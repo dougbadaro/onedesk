@@ -20,7 +20,7 @@ O [APK OneDesk para Android](https://github.com/dougbadaro/onedesk/releases/late
 
 No Android, a tela inicial oferece **Baixar** quando existe uma versão nova. Quando o arquivo estiver verificado, aparece **Instalar**. O Android pede confirmação. Na primeira instalação a partir do OneDesk, o sistema pode pedir autorização para essa origem.
 
-O Windows fica na raiz e o app React Native para Android fica em [mobile/](mobile/). Os dois reaproveitam o protocolo Rust da raiz. A tela mobile passa a duas colunas em janelas largas e mantém os mesmos tamanhos de texto e botões.
+O Windows fica na raiz e o app React Native para Android fica em [mobile/](mobile/). Os dois reaproveitam o protocolo Rust da raiz. No Android, toque no nome de um computador salvo para reconectar ou no menu ao lado para renomeá-lo ou removê-lo.
 
 ## Compilar
 

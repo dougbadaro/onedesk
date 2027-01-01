@@ -38,19 +38,17 @@ type OneDeskPlatform = {
 
 const native = NativeModules.OneDeskPlatform as OneDeskPlatform;
 const palette = {
-  base: '#131313',
-  panel: '#252525',
-  raised: '#343434',
-  border: '#555555',
-  accent: '#D5CAFF',
-  banner: '#493478',
-  primary: '#6746B5',
-  text: '#F8F8F8',
-  muted: '#BBBBBB',
+  base: '#202025',
+  panel: '#19191E',
+  field: '#141418',
+  raised: '#34284B',
+  border: '#45414F',
+  accent: '#CFB9FF',
+  text: '#F0EDF5',
+  muted: '#ACA7B6',
 };
 
 const PAGE_MAX_WIDTH = 900;
-const CARD_GAP = 12;
 
 function Action({
   children,
@@ -113,9 +111,6 @@ function Home() {
   const usableWidth = width - insets.left - insets.right;
   const tablet = usableWidth >= 700;
   const padding = tablet ? 34 : 20;
-  const contentWidth = Math.min(usableWidth, PAGE_MAX_WIDTH) - padding * 2;
-  const columns = contentWidth >= 690 ? 3 : contentWidth >= 480 ? 2 : 1;
-  const cardWidth = Math.max(0, Math.floor((contentWidth - CARD_GAP * (columns - 1)) / columns));
   const [invite, setInvite] = useState('');
   const [focused, setFocused] = useState(false);
   const [computers, setComputers] = useState<Computer[]>([]);
@@ -230,28 +225,16 @@ function Home() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="light-content" />
-      <View style={styles.banner}>
-        <Text style={styles.bannerText}>{opening ? 'Conectando ao PC…' : 'Conexão por convite'}</Text>
-      </View>
       <View style={styles.header}>
-        <Pressable style={styles.headerButton} accessibilityRole="button" accessibilityLabel="Menu"
-          onPress={() => Alert.alert('OneDesk', 'Conecte ao computador com o convite do OneDesk.', [
-            {text: 'Fechar', style: 'cancel'},
-          ])}>
-          <Text style={styles.headerIcon}>☰</Text>
-        </Pressable>
-        <View style={styles.brandGroup}>
-          <Image source={require('./assets/encontro.png')} style={styles.mark} />
-          <Text accessibilityRole="header" style={styles.brand}>OneDesk</Text>
-        </View>
-        <View style={styles.headerButton} />
+        <Image source={require('./assets/encontro.png')} style={styles.mark} />
+        <Text accessibilityRole="header" style={styles.brand}>OneDesk</Text>
       </View>
       <ScrollView keyboardShouldPersistTaps="handled">
-        <View style={[styles.page, {paddingHorizontal: padding}, tablet && styles.wide]}>
+        <View style={[styles.page, {paddingHorizontal: padding}]}>
           <View style={[styles.inviteField, focused && styles.focusedField]}>
             <TextInput
               accessibilityLabel="Convite do outro PC"
-              placeholder="Digite ou cole o convite remoto"
+              placeholder="Convite do outro PC"
               placeholderTextColor={palette.muted}
               style={styles.input}
               value={invite}
@@ -267,12 +250,15 @@ function Home() {
               onSubmitEditing={() => { if (!opening) void open(null); }}
             />
             <Action disabled={opening} onPress={() => void paste()}>Colar</Action>
+            <Pressable accessibilityRole="button" accessibilityLabel="Conectar"
+              disabled={opening} onPress={() => void open(null)}
+              style={({pressed}) => [styles.connectButton, (pressed || opening) && styles.dimmed]}>
+              <Text style={styles.connectIcon}>→</Text>
+            </Pressable>
           </View>
-          <View style={styles.connectionActions}>
-            <Action tone="primary" disabled={opening} onPress={() => void open(null)}>
-              {opening ? 'Conectando…' : 'Conectar'}
-            </Action>
-          </View>
+          {opening && (
+            <Text accessibilityLiveRegion="polite" style={styles.body}>Conectando ao PC…</Text>
+          )}
           {!!notice && (
             <Text accessibilityLiveRegion="polite" accessibilityRole="alert" style={styles.notice}>
               {notice}
@@ -284,22 +270,33 @@ function Home() {
             }} />
           )}
           <View style={styles.libraryBar}>
-            <Text accessibilityRole="header" style={styles.section}>Computadores recentes</Text>
+            <Text accessibilityRole="header" style={styles.section}>Computadores</Text>
           </View>
           {computers.length === 0 ? (
             <Text style={styles.body}>Os computadores aparecem aqui após a primeira conexão.</Text>
           ) : (
             <View style={styles.devices}>
               {computers.map(device => (
-                <View key={device.id} style={[styles.deviceTile, {width: cardWidth}]}>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`Reconectar a ${device.name}`}
-                    disabled={opening || savingName} onPress={() => void open(device.id)}
-                    style={opening && styles.dimmed}>
-                    <View style={styles.preview}>
+                <View key={device.id} style={styles.deviceTile}>
+                  <View style={styles.deviceRow}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={`Reconectar a ${device.name}`}
+                      disabled={opening || savingName} onPress={() => void open(device.id)}
+                      style={({pressed}) => [styles.deviceConnect, (pressed || opening) && styles.dimmed]}>
                       <Image source={require('./assets/computador.png')} style={styles.deviceIcon} />
-                    </View>
-                    <Text numberOfLines={1} style={styles.itemTitle}>{device.name}</Text>
-                  </Pressable>
+                      <Text numberOfLines={1} style={styles.itemTitle}>{device.name}</Text>
+                    </Pressable>
+                    {renaming !== device.id && (
+                      <Pressable accessibilityRole="button" accessibilityLabel={`Opções de ${device.name}`}
+                        disabled={opening || savingName} style={styles.deviceMenu}
+                        onPress={() => Alert.alert(device.name, undefined, [
+                          {text: 'Cancelar', style: 'cancel'},
+                          {text: 'Renomear', onPress: () => {setName(device.name); setRenaming(device.id);}},
+                          {text: 'Remover', style: 'destructive', onPress: () => confirmRemoval(device)},
+                        ])}>
+                        <Text style={styles.menuIcon}>⋯</Text>
+                      </Pressable>
+                    )}
+                  </View>
                   {renaming === device.id ? (
                     <View style={styles.deviceEditor}>
                       <TextInput accessibilityLabel="Novo nome do computador" autoFocus
@@ -312,14 +309,7 @@ function Home() {
                           onPress={() => void saveName(device.id)}>Salvar</Action>
                       </View>
                     </View>
-                  ) : (
-                    <View style={styles.deviceActions}>
-                      <Action disabled={opening || savingName}
-                        onPress={() => {setName(device.name); setRenaming(device.id);}}>Renomear</Action>
-                      <Action disabled={opening || savingName}
-                        onPress={() => confirmRemoval(device)}>Remover</Action>
-                    </View>
-                  )}
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -336,37 +326,33 @@ export default function App() {
 
 const styles = StyleSheet.create({
   safeArea: {flex: 1, backgroundColor: palette.base},
-  banner: {backgroundColor: palette.banner, alignItems: 'center', paddingVertical: 6},
-  bannerText: {color: palette.text, fontSize: 14, fontWeight: '600'},
   page: {width: '100%', maxWidth: PAGE_MAX_WIDTH, alignSelf: 'center',
-    paddingTop: 14, paddingBottom: 32, gap: 12},
-  wide: {paddingTop: 22},
-  header: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 12, minHeight: 64},
-  headerButton: {width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center'},
-  headerIcon: {color: palette.text, fontSize: 24},
-  brandGroup: {flexDirection: 'row', alignItems: 'center', gap: 8},
-  mark: {width: 32, height: 32},
-  brand: {color: palette.text, fontSize: 25, fontWeight: '700'},
-  connectionActions: {alignItems: 'center', marginBottom: 1},
+    paddingTop: 9, paddingBottom: 24, gap: 9},
+  header: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: palette.panel,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.border,
+    paddingHorizontal: 16, minHeight: 48},
+  mark: {width: 22, height: 22},
+  brand: {color: palette.text, fontSize: 16, fontWeight: '600'},
   libraryBar: {borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.border,
-    paddingVertical: 10, marginTop: 20},
-  devices: {flexDirection: 'row', flexWrap: 'wrap', gap: CARD_GAP, alignItems: 'flex-start'},
-  deviceTile: {borderRadius: 6,
-    overflow: 'hidden', backgroundColor: palette.panel, borderBottomWidth: 3,
-    borderBottomColor: '#567298'},
+    paddingVertical: 8, marginTop: 6},
+  devices: {gap: 8},
+  deviceTile: {borderRadius: 5, backgroundColor: palette.panel, borderWidth: 1,
+    borderColor: palette.border},
+  deviceRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  deviceConnect: {flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center',
+    gap: 9, paddingHorizontal: 9},
+  deviceMenu: {minHeight: 48, minWidth: 48, alignItems: 'center', justifyContent: 'center'},
+  menuIcon: {color: palette.muted, fontSize: 18},
   deviceActions: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end'},
   deviceEditor: {paddingHorizontal: 8},
   renameInput: {backgroundColor: palette.base, color: palette.text, borderRadius: 6,
     fontSize: 16, minHeight: 48, paddingHorizontal: 10},
-  preview: {height: 140, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: '#28313A'},
-  deviceIcon: {width: 52, height: 52},
-  section: {color: palette.text, fontSize: 16, fontWeight: '600'},
-  itemTitle: {color: palette.text, fontSize: 15, fontWeight: '700', padding: 11},
+  deviceIcon: {width: 18, height: 18},
+  section: {color: palette.text, fontSize: 14, fontWeight: '600'},
+  itemTitle: {flex: 1, color: palette.text, fontSize: 14, fontWeight: '500'},
   body: {color: palette.muted, fontSize: 15, lineHeight: 21},
-  inviteField: {backgroundColor: '#282828', borderColor: '#555555', borderWidth: 1,
-    borderRadius: 8, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4},
+  inviteField: {backgroundColor: palette.field, borderColor: palette.border, borderWidth: 1,
+    borderRadius: 5, flexDirection: 'row', alignItems: 'center'},
   focusedField: {borderColor: palette.accent},
   input: {
     flex: 1,
@@ -374,9 +360,12 @@ const styles = StyleSheet.create({
     color: palette.text,
     fontSize: 16,
     paddingHorizontal: 12,
-    paddingVertical: 12,
-    minHeight: 52,
+    paddingVertical: 8,
+    minHeight: 48,
   },
+  connectButton: {minHeight: 48, minWidth: 48, alignItems: 'center', justifyContent: 'center',
+    borderLeftWidth: StyleSheet.hairlineWidth, borderColor: palette.border},
+  connectIcon: {color: palette.accent, fontSize: 19},
   action: {
     minHeight: 48,
     justifyContent: 'center',
@@ -385,7 +374,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 9,
   },
-  primaryAction: {backgroundColor: palette.primary, minWidth: 148},
+  primaryAction: {backgroundColor: palette.raised},
   softAction: {backgroundColor: palette.raised},
   actionText: {fontSize: 15, fontWeight: '500', color: palette.accent, textAlign: 'center'},
   primaryText: {color: palette.text},

@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::{ACCENT, ChromeIcon, TEXT, rgb};
+use super::{ACCENT, BORDER, ChromeIcon, MUTED, PANEL, TEXT, TINT, rounded_surface};
 
 pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
     let list = draw.hdr.hwndFrom;
@@ -63,29 +63,20 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
         if saved == 0 {
             return None;
         }
-        ImageList_Draw(images as HIMAGELIST, 0, dc, icon.left, icon.top, ILD_NORMAL);
-        let brush = GetStockObject(DC_BRUSH).cast();
-        let mut caption = RECT {
-            top: icon.bottom - pixels(32),
-            ..icon
-        };
-        SetDCBrushColor(dc, rgb(20, 20, 20));
-        FillRect(dc, &caption, brush);
-        SetDCBrushColor(dc, if selected { ACCENT } else { rgb(105, 113, 121) });
-        let line = RECT {
-            top: icon.bottom - pixels(2),
-            ..icon
-        };
-        FillRect(dc, &line, brush);
-        if selected || focused {
-            FrameRect(dc, &icon, brush);
-        }
+        rounded_surface(
+            dc,
+            &icon,
+            pixels(5),
+            if selected { TINT } else { PANEL },
+            if selected || focused { ACCENT } else { BORDER },
+        );
+        let mut caption = icon;
         let font = CreateFontW(
             -pixels(14),
             0,
             0,
             0,
-            600,
+            400,
             0,
             0,
             0,
@@ -104,9 +95,9 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
         ChromeIcon::Monitor.draw(
             dc,
             caption.left + pixels(18),
-            caption.top + pixels(16),
+            (caption.top + caption.bottom) / 2,
             dpi,
-            TEXT,
+            MUTED,
             false,
         );
         caption.left += pixels(37);
@@ -114,17 +105,19 @@ pub(super) fn paint(draw: &NMCUSTOMDRAW) -> Option<isize> {
         let offset = if title.starts_with(&[0x2605, 32]) {
             let mut star = RECT {
                 left: icon.right - pixels(31),
-                top: icon.top + pixels(10),
                 right: icon.right - pixels(8),
-                bottom: icon.top + pixels(32),
+                ..icon
             };
+            SetTextColor(dc, ACCENT);
             DrawTextW(
                 dc,
                 windows_sys::w!("★"),
                 1,
                 &mut star,
-                DT_CENTER | DT_SINGLELINE,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+            SetTextColor(dc, TEXT);
+            caption.right = star.left;
             2
         } else {
             0

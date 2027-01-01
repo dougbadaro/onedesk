@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::{mem::size_of, ptr::null_mut};
 
 use native_windows_gui as nwg;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
 };
@@ -11,10 +11,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     BLACK_BRUSH, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
     COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DC_BRUSH, DC_PEN,
     DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW,
-    FillRect, FrameRect, GetDC, GetMonitorInfoW, GetStockObject, GetSysColor, GetSysColorBrush,
-    GetTextExtentPoint32W, HBRUSH, HDC, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, ReleaseDC, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject,
-    SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, TRANSPARENT,
+    FillRect, FrameRect, GetMonitorInfoW, GetStockObject, GetSysColor, GetSysColorBrush, HBRUSH,
+    HDC, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RestoreDC,
+    RoundRect, SaveDC, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor,
+    SetDCPenColor, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
@@ -49,17 +49,17 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BACKGROUND: COLORREF = rgb(30, 30, 30);
-const TOOLBAR: COLORREF = rgb(34, 32, 32);
-const PANEL: COLORREF = rgb(34, 34, 34);
-const FIELD: COLORREF = rgb(20, 20, 20);
-const TEXT: COLORREF = rgb(245, 245, 245);
-const MUTED: COLORREF = rgb(165, 165, 165);
-const BORDER: COLORREF = rgb(74, 74, 74);
-const PRIMARY: COLORREF = rgb(103, 70, 181);
-const ACCENT: COLORREF = rgb(213, 202, 255);
-const BANNER: COLORREF = rgb(73, 52, 120);
-const TINT: COLORREF = rgb(52, 52, 52);
+const BACKGROUND: COLORREF = rgb(32, 32, 37);
+const TOOLBAR: COLORREF = rgb(25, 25, 30);
+const PANEL: COLORREF = rgb(28, 28, 33);
+const FIELD: COLORREF = rgb(20, 20, 24);
+const TEXT: COLORREF = rgb(240, 237, 245);
+const MUTED: COLORREF = rgb(172, 167, 182);
+const BORDER: COLORREF = rgb(69, 65, 79);
+const PRIMARY: COLORREF = rgb(52, 40, 75);
+const ACCENT: COLORREF = rgb(207, 185, 255);
+const BANNER: COLORREF = rgb(66, 50, 94);
+const TINT: COLORREF = rgb(52, 48, 60);
 
 pub(super) fn menu_color(system: i32, color: COLORREF) -> COLORREF {
     if high_contrast() {
@@ -79,7 +79,6 @@ pub(super) enum LabelTone {
     PanelText,
     PanelMuted,
     FooterText,
-    Accent,
 }
 
 #[derive(Clone, Copy)]
@@ -88,7 +87,7 @@ pub(super) enum ButtonTone {
     Secondary,
     Quiet,
     Tab(bool),
-    LibraryHeading,
+    LibraryHeading(bool),
     Close,
 }
 
@@ -108,10 +107,10 @@ pub(super) struct Theme {
     library: Rc<Cell<LibrarySurface>>,
     session_page: Rc<Cell<bool>>,
     share_availability: Rc<Cell<Option<bool>>>,
+    favorites_only: Rc<Cell<bool>>,
     panel: Brush,
     field: Brush,
     viewport: Brush,
-    banner: Brush,
     mark: nwg::Icon,
 }
 
@@ -121,6 +120,7 @@ impl Theme {
         library: Rc<Cell<LibrarySurface>>,
         session_page: Rc<Cell<bool>>,
         share_availability: Rc<Cell<Option<bool>>>,
+        favorites_only: Rc<Cell<bool>>,
     ) -> Self {
         Self {
             controls: Vec::new(),
@@ -131,10 +131,10 @@ impl Theme {
             library,
             session_page,
             share_availability,
+            favorites_only,
             panel: Brush::new(PANEL),
             field: Brush::new(FIELD),
             viewport: Brush::new(rgb(0, 0, 0)),
-            banner: Brush::new(BANNER),
             mark,
         }
     }
@@ -244,18 +244,16 @@ impl Theme {
                             ) => (*tone, TOOLBAR),
                             Some(Slot::Updates) => (*tone, TOOLBAR),
                             Some(Slot::Paste | Slot::Connect) => (*tone, FIELD),
-                            Some(Slot::SessionScale | Slot::SessionControl | Slot::StopViewing) => {
-                                (*tone, FIELD)
-                            }
-                            Some(Slot::Recent) => (ButtonTone::LibraryHeading, BACKGROUND),
-                            Some(
-                                Slot::Grid
-                                | Slot::Compact
-                                | Slot::Rows
-                                | Slot::Revoke
-                                | Slot::Copy
-                                | Slot::LocalInfo,
-                            ) => (*tone, BACKGROUND),
+                            Some(Slot::SessionScale | Slot::SessionControl) => (*tone, FIELD),
+                            Some(Slot::StopViewing) => (*tone, TOOLBAR),
+                            Some(Slot::Recent | Slot::Favorites) => (
+                                ButtonTone::LibraryHeading(
+                                    matches!(slot, Some(Slot::Favorites))
+                                        == self.favorites_only.get(),
+                                ),
+                                BACKGROUND,
+                            ),
+                            Some(Slot::Copy) => (*tone, BACKGROUND),
                             _ => (*tone, PANEL),
                         };
                         let symbol = match slot {
@@ -265,16 +263,10 @@ impl Theme {
                             Some(Slot::Close) => Some("×"),
                             Some(Slot::Paste) => Some("⇥"),
                             Some(Slot::Updates) => Some("☰"),
-                            Some(Slot::Grid) => Some("▦"),
-                            Some(Slot::Compact) => Some("⠿"),
-                            Some(Slot::Rows) => Some("≡"),
-                            Some(Slot::HomeTab) if self.session_page.get() => Some("▣+"),
                             Some(Slot::NewTab) => Some("▣+"),
                             Some(Slot::SessionScale) => Some("▣"),
                             Some(Slot::SessionControl) => Some("⌨"),
                             Some(Slot::StopViewing) => Some("×"),
-                            Some(Slot::Revoke) => Some("▣"),
-                            Some(Slot::LocalInfo) => Some("ⓘ"),
                             _ => None,
                         };
                         draw_button(item, tone, surface, symbol, slot);
@@ -346,7 +338,7 @@ impl Theme {
                 if matches!(slot, Slot::Brand) || unsafe { IsWindowVisible(*child) } == 0 {
                     return false;
                 }
-                let rect = metrics.rect(self.position(*slot));
+                let rect = metrics.rect(*slot);
                 (rect.left..rect.right).contains(&cursor.x)
                     && (rect.top..rect.bottom).contains(&cursor.y)
             })
@@ -364,7 +356,7 @@ impl Theme {
             if positions.is_null() {
                 return;
             }
-            let rect = metrics.rect(self.position(slot));
+            let rect = metrics.rect(slot);
             positions = unsafe {
                 DeferWindowPos(
                     positions,
@@ -392,14 +384,6 @@ impl Theme {
         }
     }
 
-    fn position(&self, slot: Slot) -> Slot {
-        match slot {
-            Slot::HomeTab if self.session_page.get() => Slot::NewTab,
-            Slot::SessionTab if self.session_page.get() => Slot::HomeTab,
-            _ => slot,
-        }
-    }
-
     fn background(&self, window: HWND, dc: HDC) {
         let metrics = Metrics::new(window);
         if high_contrast() {
@@ -415,12 +399,9 @@ impl Theme {
             if self.session_page.get() {
                 FillRect(dc, &metrics.rect(Slot::Viewport), self.viewport.handle);
             }
-            let mut lower_edge = metrics.client;
-            lower_edge.top = (lower_edge.bottom - metrics.pixels(2)).max(0);
-            FillRect(dc, &lower_edge, self.banner.handle);
             let mut title_edge = metrics.rect(Slot::Toolbar);
             title_edge.top = title_edge.bottom - 1;
-            FillRect(dc, &title_edge, Brush::new(rgb(57, 54, 54)).handle);
+            FillRect(dc, &title_edge, Brush::new(BORDER).handle);
         }
         if !self.session_page.get() {
             if matches!(self.library.get(), LibrarySurface::Updates) {
@@ -430,7 +411,7 @@ impl Theme {
                     FillRect(
                         dc,
                         &metrics.rect(Slot::LibraryRule),
-                        Brush::new(rgb(101, 101, 101)).handle,
+                        Brush::new(BORDER).handle,
                     );
                 }
             }
@@ -514,7 +495,6 @@ impl Theme {
             LabelTone::PanelText => (TEXT, &self.panel),
             LabelTone::PanelMuted => (MUTED, &self.panel),
             LabelTone::FooterText => (TEXT, &self.canvas),
-            LabelTone::Accent => (ACCENT, &self.canvas),
         }
     }
 }
@@ -563,35 +543,6 @@ fn remove_control_border(hwnd: HWND) {
 
 pub(super) fn input_padding() -> Option<[u8; 3]> {
     padding_color(FIELD)
-}
-
-pub(super) fn set_fitted_label(
-    label: &nwg::Label,
-    text: &str,
-    regular: &nwg::Font,
-    compact: &nwg::Font,
-) {
-    let hwnd = label.handle.hwnd().unwrap().cast();
-    let utf16: Vec<_> = text.encode_utf16().collect();
-    let fits = unsafe {
-        let dc = GetDC(hwnd);
-        if dc.is_null() {
-            false
-        } else {
-            let previous = SelectObject(dc, regular.handle.cast());
-            let mut extent = SIZE::default();
-            let mut bounds = RECT::default();
-            let fits = GetTextExtentPoint32W(dc, utf16.as_ptr(), utf16.len() as i32, &mut extent)
-                != 0
-                && GetClientRect(hwnd, &mut bounds) != 0
-                && extent.cx < bounds.right;
-            SelectObject(dc, previous);
-            ReleaseDC(hwnd, dc);
-            fits
-        }
-    };
-    label.set_font(Some(if fits { regular } else { compact }));
-    label.set_text(text);
 }
 
 pub(super) fn bind_viewport(
@@ -835,7 +786,12 @@ fn draw_button(
     let high_contrast = high_contrast();
     let (background, outline, ink) = if high_contrast {
         unsafe {
-            if pressed {
+            if pressed
+                || matches!(
+                    tone,
+                    ButtonTone::Tab(true) | ButtonTone::LibraryHeading(true)
+                )
+            {
                 (
                     GetSysColor(COLOR_HIGHLIGHT),
                     GetSysColor(COLOR_BTNTEXT),
@@ -865,13 +821,17 @@ fn draw_button(
         match tone {
             ButtonTone::Primary => {
                 let fill = if pressed { BANNER } else { PRIMARY };
-                (fill, ACCENT, TEXT)
+                (fill, ACCENT, ACCENT)
             }
             ButtonTone::Secondary => (if pressed { TINT } else { surface }, BORDER, TEXT),
             ButtonTone::Quiet => (if pressed { TINT } else { surface }, surface, TEXT),
-            ButtonTone::Tab(true) => (FIELD, FIELD, TEXT),
+            ButtonTone::Tab(true) => (BACKGROUND, BORDER, ACCENT),
             ButtonTone::Tab(false) => (if pressed { PANEL } else { surface }, surface, MUTED),
-            ButtonTone::LibraryHeading => (if pressed { PANEL } else { surface }, surface, ACCENT),
+            ButtonTone::LibraryHeading(active) => (
+                if pressed { PANEL } else { surface },
+                surface,
+                if active { ACCENT } else { MUTED },
+            ),
             ButtonTone::Close => (if pressed { PRIMARY } else { surface }, surface, TEXT),
         }
     };
@@ -890,6 +850,13 @@ fn draw_button(
         unsafe { FillRect(dc, &rect, paper.handle) };
         let outline = if focus { ACCENT } else { outline };
         rounded_surface(dc, &rect, 4, background, outline);
+        if matches!(tone, ButtonTone::LibraryHeading(true)) {
+            let line = RECT {
+                top: rect.bottom - 2,
+                ..rect
+            };
+            unsafe { FillRect(dc, &line, Brush::new(ACCENT).handle) };
+        }
     }
     unsafe {
         let saved = SaveDC(dc);
@@ -924,13 +891,8 @@ fn draw_button(
             Some(Slot::Paste) => Some(ChromeIcon::Paste),
             Some(Slot::Connect) => Some(ChromeIcon::Arrow),
             Some(Slot::Updates) => Some(ChromeIcon::Menu),
-            Some(Slot::Grid) => Some(ChromeIcon::Tiles),
-            Some(Slot::Compact) => Some(ChromeIcon::Compact),
-            Some(Slot::Rows) => Some(ChromeIcon::Rows),
             Some(Slot::SessionControl) => Some(ChromeIcon::Keyboard),
-            Some(Slot::LocalInfo) => Some(ChromeIcon::Info),
             Some(Slot::Copy) if invite => Some(ChromeIcon::Reply),
-            Some(Slot::Revoke) => Some(ChromeIcon::Lock),
             _ => None,
         };
         if let Some(icon) = icon {
@@ -952,7 +914,7 @@ fn draw_button(
                 rect.left += (if invite { 25 } else { 29 }) * dpi / 96;
             }
         }
-        let category = matches!(slot, Some(Slot::Recent));
+        let category = matches!(slot, Some(Slot::Recent | Slot::Favorites));
         if leading_icon || icon.is_none() {
             DrawTextW(
                 dc,
@@ -986,12 +948,7 @@ enum ChromeIcon {
     Arrow,
     Paste,
     Menu,
-    Lock,
-    Tiles,
-    Compact,
-    Rows,
     Keyboard,
-    Info,
     Reply,
 }
 
@@ -1012,13 +969,6 @@ impl ChromeIcon {
                 &[(-3, 4), (3, 4)],
             ],
             Self::Menu => &[&[(-9, -7), (9, -7)], &[(-9, 0), (9, 0)], &[(-9, 7), (9, 7)]],
-            Self::Lock => &[
-                &[(-6, -1), (6, -1), (6, 8), (-6, 8), (-6, -1)],
-                &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, -1)],
-                &[(0, 2), (0, 5)],
-            ],
-            Self::Tiles | Self::Compact => &[],
-            Self::Info => &[&[(0, -3), (0, -2)], &[(0, 0), (0, 5)]],
             Self::Reply => &[&[
                 (-8, 5),
                 (-7, 1),
@@ -1033,14 +983,6 @@ impl ChromeIcon {
                 (-6, 3),
                 (-8, 5),
             ]],
-            Self::Rows => &[
-                &[(-4, -6), (9, -6)],
-                &[(-4, 0), (9, 0)],
-                &[(-4, 6), (9, 6)],
-                &[(-9, -6), (-7, -6)],
-                &[(-9, 0), (-7, 0)],
-                &[(-9, 6), (-7, 6)],
-            ],
             Self::Keyboard => &[
                 &[(-9, -5), (9, -5), (9, 5), (-9, 5), (-9, -5)],
                 &[(-6, 1), (-4, 1)],
@@ -1058,41 +1000,6 @@ impl ChromeIcon {
         unsafe {
             SelectObject(dc, GetStockObject(DC_PEN));
             SetDCPenColor(dc, color);
-            if matches!(self, Self::Tiles | Self::Compact | Self::Info) {
-                SelectObject(
-                    dc,
-                    GetStockObject(windows_sys::Win32::Graphics::Gdi::NULL_BRUSH),
-                );
-            }
-            if matches!(self, Self::Info) {
-                let radius = 7 * dpi / 96;
-                windows_sys::Win32::Graphics::Gdi::Ellipse(
-                    dc,
-                    x - radius,
-                    y - radius,
-                    x + radius + 1,
-                    y + radius + 1,
-                );
-            }
-            if matches!(self, Self::Tiles | Self::Compact) {
-                let rows: &[i32] = if matches!(self, Self::Tiles) {
-                    &[-8, 2]
-                } else {
-                    &[-8, -2, 4]
-                };
-                let height = if matches!(self, Self::Tiles) { 7 } else { 5 };
-                for &row in rows {
-                    for column in [-8, 2] {
-                        windows_sys::Win32::Graphics::Gdi::Ellipse(
-                            dc,
-                            x + column * dpi / 96,
-                            y + row * dpi / 96,
-                            x + (column + 7) * dpi / 96,
-                            y + (row + height) * dpi / 96,
-                        );
-                    }
-                }
-            }
             for path in paths.iter().chain(additions) {
                 let (start_x, start_y) = path[0];
                 MoveToEx(

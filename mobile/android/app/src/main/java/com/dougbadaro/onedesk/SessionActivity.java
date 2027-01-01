@@ -143,14 +143,14 @@ public final class SessionActivity extends Activity {
         button.setContentDescription(description);
         button.setAllCaps(false);
         button.setTextColor(0xfff8f8f8);
-        button.setTextSize(20);
+        button.setTextSize(16);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setStateListAnimator(null);
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xee161616);
-        pill.setCornerRadius(dp(11));
+        pill.setColor(0xee19191e);
+        pill.setCornerRadius(dp(6));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), pill, null));
         return button;
     }

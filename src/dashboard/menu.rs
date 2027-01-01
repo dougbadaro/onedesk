@@ -19,16 +19,24 @@ pub(super) enum Action {
     ShowAll,
     AddFavorite,
     RemoveFavorite,
+    LocalInfo,
+    Grid,
+    Compact,
+    Rows,
 }
 
-const ITEMS: [(Action, &str, &str); 11] = [
+const ITEMS: [(Action, &str, &str); 15] = [
     (Action::Updates, "⚙", "Atualizações"),
+    (Action::LocalInfo, "ⓘ", "Este computador"),
     (Action::Revoke, "⚿", "Revogar convites anteriores…"),
     (Action::Devices, "▤", "Catálogo de endereços"),
     (Action::ShowFavorites, "☆", "Mostrar favoritos"),
     (Action::ShowAll, "▤", "Mostrar todas as sessões"),
     (Action::AddFavorite, "☆", "Favoritar computador"),
     (Action::RemoveFavorite, "★", "Remover dos favoritos"),
+    (Action::Grid, "▦", "Ver em grade"),
+    (Action::Compact, "⠿", "Ver em grade compacta"),
+    (Action::Rows, "≡", "Ver em lista"),
     (Action::Name, "✎", "Nome para salvar…"),
     (Action::Help, "ⓘ", "Ajuda"),
     (Action::About, "ⓘ", "Sobre o OneDesk"),
