@@ -21,8 +21,9 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     private final Rect destination = new Rect();
     private final Touchpad touchpad;
     private final CursorOverlay cursor;
+    private final Object video = new Object();
     private Bitmap image;
-    private boolean surfaceReady;
+    private volatile boolean surfaceReady;
     private boolean useHardwareCanvas = true;
     private boolean hardwareCanvasStarted;
     private float cursorX = .5f, cursorY = .5f;
@@ -45,24 +46,31 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         getHolder().addCallback(this);
     }
 
-    synchronized void drawFrame(int[] pixels, int width, int height) {
-        if (image == null || image.getWidth() != width || image.getHeight() != height) {
-            if (image != null) image.recycle();
-            image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    void drawFrame(java.nio.ByteBuffer pixels, int width, int height) {
+        synchronized (video) {
+            if (image == null || image.getWidth() != width || image.getHeight() != height) {
+                if (image != null) image.recycle();
+                image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            }
+            // Borrowed JNI storage is valid only for this call.
+            image.copyPixelsFromBuffer(pixels);
+            render();
         }
-        image.setPixels(pixels, 0, width, 0, 0, width, height);
-        render();
     }
 
-    synchronized void clear() {
-        cancelPointerGesture();
-        if (image != null) {
-            image.recycle();
-            image = null;
+    void clear() {
+        synchronized (video) {
+            cancelPointerGesture();
+            if (image != null) {
+                image.recycle();
+                image = null;
+            }
+            synchronized (this) {
+                destination.setEmpty();
+                updateCursor();
+            }
+            render();
         }
-        destination.setEmpty();
-        updateCursor();
-        render();
     }
 
     synchronized void setPointer(Pointer pointer) {
@@ -125,7 +133,7 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
 
     @Override
     public synchronized boolean onTouchEvent(MotionEvent event) {
-        if (pointer != null && image != null && !destination.isEmpty()) {
+        if (pointer != null && !destination.isEmpty()) {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouseTouch(event);
             return remoteTouch(event);
         }
@@ -226,10 +234,10 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
                 int height = (int) (image.getHeight() * scale);
                 int left = (canvas.getWidth() - width) / 2;
                 int top = (canvas.getHeight() - height) / 2;
-                destination.set(left, top, left + width, top + height);
+                synchronized (this) { destination.set(left, top, left + width, top + height); }
                 canvas.drawBitmap(image, null, destination, paint);
             }
-            updateCursor();
+            synchronized (this) { updateCursor(); }
         } finally {
             holder.unlockCanvasAndPost(canvas);
         }
@@ -254,23 +262,29 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     }
 
     @Override
-    public synchronized void surfaceCreated(SurfaceHolder holder) {
-        surfaceReady = true;
-        useHardwareCanvas = true;
-        hardwareCanvasStarted = false;
-        render();
+    public void surfaceCreated(SurfaceHolder holder) {
+        synchronized (video) {
+            surfaceReady = true;
+            useHardwareCanvas = true;
+            hardwareCanvasStarted = false;
+            render();
+        }
     }
 
     @Override
-    public synchronized void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        render();
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        synchronized (video) {
+            render();
+        }
     }
 
     @Override
-    public synchronized void surfaceDestroyed(SurfaceHolder holder) {
-        cancelPointerGesture();
-        surfaceReady = false;
-        updateCursor();
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        synchronized (video) {
+            cancelPointerGesture();
+            surfaceReady = false;
+            synchronized (this) { updateCursor(); }
+        }
     }
 
     private static final class CursorOverlay extends View {

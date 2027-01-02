@@ -106,3 +106,92 @@ fn viewer_switches_between_jpeg_and_native_and_handles_resolution_changes() {
         assert!(stream.is_empty());
     }
 }
+
+#[test]
+#[ignore = "benchmark sintético, executar com --release --ignored --nocapture"]
+fn latency_local_codec() {
+    use std::time::Instant;
+    for adaptive in [false, true] {
+        let mut original = NativeEncoder::default();
+        let mut source = vec![255u8; 1920 * 1080 * 4];
+        let mut enc = protocol::AdaptiveEncoder::default();
+        let mut dec = NativeDecoder::default();
+        let mut packet = Vec::new();
+        for motion in [false, true] {
+            let mut samples = Vec::new();
+            for i in 1..=45u32 {
+                let len = if motion { 1920 * 800 * 4 } else { 64 * 4 };
+                for (j, p) in source[..len].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    p[0] = (j / 73 + i as usize) as u8;
+                    p[1] = (j / 131 + i as usize) as u8;
+                }
+                packet.clear();
+                let pixels = source.clone();
+                let start = Instant::now();
+                let seq = i + if motion { 45 } else { 0 };
+                if adaptive {
+                    enc.write(&mut packet, seq, 1920, 1080, pixels)
+                } else {
+                    original.write(&mut packet, seq, 1920, 1080, pixels)
+                }
+                .unwrap()
+                .unwrap();
+                let received = protocol::read_viewer_frame(&mut packet.as_slice(), &mut dec)
+                    .unwrap()
+                    .unwrap();
+                let elapsed = start.elapsed().as_micros();
+                if !motion {
+                    assert_eq!(received.frame.pixels[0], rgb(&source[..4])[0]);
+                }
+                if i > 5 {
+                    samples.push((elapsed, packet.len()));
+                }
+            }
+            samples.sort_unstable();
+            println!(
+                "adaptive={adaptive} motion={motion} median_us={} p95_us={} bytes={}",
+                samples[20].0, samples[37].0, samples[20].1
+            );
+        }
+    }
+}
+
+#[test]
+fn android_surface_requires_a_matching_desktop_and_resets_delta_reference() {
+    let mut enc = NativeEncoder::default();
+    let mut decoder = NativeDecoder::default();
+    decoder.use_surface();
+    let mut bytes = Vec::new();
+    let packet = |width: u32| {
+        let mut data: Vec<u8> = [2, width, 256, (1 << 29) | 6]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        data.extend_from_slice(&[1, 0, 0, 0, 1, 0x65]);
+        data
+    };
+    let read =
+        |buf: &[u8], dec: &mut NativeDecoder| protocol::read_viewer_frame(&mut &buf[..], dec);
+    assert!(read(&packet(256), &mut decoder).is_err());
+    let mut pixels = vec![0; 256 * 256 * 4];
+    enc.write(&mut bytes, 1, 256, 256, pixels.clone())
+        .unwrap()
+        .unwrap();
+    assert!(read(&bytes, &mut decoder).unwrap().unwrap().native_full);
+    assert!(read(&packet(128), &mut decoder).is_err());
+    assert!(read(&packet(256), &mut decoder).unwrap().is_none());
+    let avc = decoder.take_avc().unwrap();
+    assert_eq!((avc.sequence, avc.width, avc.height), (2, 256, 256));
+    assert_eq!(avc.data, [1, 0, 0, 0, 1, 0x65]);
+    assert!(decoder.take_avc().is_none());
+    pixels[0] = 1;
+    bytes.clear();
+    enc.write(&mut bytes, 3, 256, 256, pixels.clone())
+        .unwrap()
+        .unwrap();
+    assert!(read(&bytes, &mut decoder).is_err());
+    enc.reset();
+    bytes.clear();
+    enc.write(&mut bytes, 4, 256, 256, pixels).unwrap().unwrap();
+    assert!(read(&bytes, &mut decoder).unwrap().unwrap().native_full);
+}

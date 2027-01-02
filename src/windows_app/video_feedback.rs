@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use onedesk::protocol;
 
-const MAX_IN_FLIGHT: usize = 2;
+const MAX_IN_FLIGHT: usize = 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct SentFrame {
@@ -46,7 +46,8 @@ pub(super) struct Pipeline {
     sent: SyncSender<SentFrame>,
     received: Receiver<io::Result<Acknowledged>>,
     pending: usize,
-    initial_confirmed: bool,
+    limit: usize,
+    pub(super) rtt: Option<Duration>,
 }
 
 impl Pipeline {
@@ -70,7 +71,8 @@ impl Pipeline {
             sent,
             received,
             pending: 0,
-            initial_confirmed: false,
+            limit: 1,
+            rtt: None,
         }
     }
 
@@ -78,17 +80,15 @@ impl Pipeline {
         match feedback {
             Feedback::Frame(frame) => {
                 self.track(frame)?;
+                if self.pending > self.limit {
+                    return self.wait().map(Some);
+                }
                 Ok(None)
             }
             Feedback::BeforeCapture => {
-                // Confirm the first frame before filling the window. Then allow one
-                // additional frame while the receiver is displaying the previous one.
-                let limit = if self.initial_confirmed {
-                    MAX_IN_FLIGHT
-                } else {
-                    1
-                };
-                if self.pending >= limit {
+                // Shrink by one slot per acknowledgement. A received delta must never
+                // be discarded, even if a later frame is already available.
+                if self.pending >= self.limit {
                     return self.wait().map(Some);
                 }
                 match self.received.try_recv() {
@@ -126,7 +126,16 @@ impl Pipeline {
     fn confirm(&mut self, result: io::Result<Acknowledged>) -> io::Result<Acknowledged> {
         let ack = result?;
         self.pending -= 1;
-        self.initial_confirmed = true;
+        self.limit = match self.rtt {
+            Some(rtt)
+                if ack.elapsed.saturating_sub(rtt + ack.frame.preparation)
+                    > Duration::from_millis(25) =>
+            {
+                1
+            }
+            Some(rtt) if rtt >= Duration::from_millis(32) => MAX_IN_FLIGHT,
+            _ => 2,
+        };
         Ok(ack)
     }
 }
@@ -179,6 +188,21 @@ mod tests {
         assert_eq!(pipeline.pending, 0);
     }
 
+    #[test]
+    fn slow_receiver_reduces_the_window() {
+        let (mut pipeline, _) = controlled_reader();
+        pipeline.rtt = Some(Duration::from_millis(40));
+        for (elapsed, limit) in [(42, 3), (90, 1)] {
+            pipeline.pending = 1;
+            pipeline
+                .confirm(Ok(Acknowledged {
+                    frame: frame(1),
+                    elapsed: Duration::from_millis(elapsed),
+                }))
+                .unwrap();
+            assert_eq!(pipeline.limit, limit);
+        }
+    }
     #[test]
     fn rejects_out_of_order_acknowledgements() {
         let (mut pipeline, incoming) = controlled_reader();

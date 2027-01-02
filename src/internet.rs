@@ -30,6 +30,19 @@ const LATENCY_REPORT_TAG: &[u8; 6] = b"odlat3";
 const PROFILE_TAG: &[u8; 6] = b"odvid1";
 const CAPTURE_TAG: &[u8; 6] = b"odcap1";
 
+// Only relay infrastructure explicitly trusted by this build can appear in invites.
+fn relay_mode() -> RelayMode {
+    let Some(extra) = option_env!("ONEDESK_RELAY_URL")
+        .and_then(|s| s.parse::<RelayUrl>().ok())
+        .filter(|url| url.scheme() == "https")
+    else {
+        return RelayMode::Default;
+    };
+    let mut urls: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
+    urls.push(extra);
+    RelayMode::custom(urls)
+}
+
 pub struct Invitation {
     address: EndpointAddr,
     code: [u8; CODE_LEN],
@@ -74,7 +87,7 @@ impl FromStr for Invitation {
         };
         let id = fields.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
         let relay: RelayUrl = fields.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
-        if RelayMode::Default.relay_map().get(&relay).is_none() {
+        if relay_mode().relay_map().get(&relay).is_none() {
             return Err(bad());
         }
         let secret = fields.next().ok_or_else(bad)?;
@@ -128,7 +141,7 @@ impl Internet {
     }
 
     pub fn bind(relay_only: bool) -> Result<Self> {
-        let mut builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Default);
+        let mut builder = Endpoint::builder(presets::Minimal).relay_mode(relay_mode());
         if relay_only {
             builder = builder.clear_ip_transports();
         }
@@ -138,6 +151,7 @@ impl Internet {
     pub fn bind_saved_host(key: &[u8; 32]) -> Result<Self> {
         Self::bind_endpoint(
             Endpoint::builder(presets::N0)
+                .relay_mode(relay_mode())
                 .secret_key(SecretKey::from_bytes(key))
                 .addr_filter(AddrFilter::relay_only()),
         )
@@ -146,7 +160,7 @@ impl Internet {
     pub fn bind_viewer() -> Result<Self> {
         Self::bind_endpoint(
             Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Default)
+                .relay_mode(relay_mode())
                 .address_lookup(DnsAddressLookup::n0_dns())
                 .address_lookup(PkarrResolver::n0_dns()),
         )
@@ -359,6 +373,12 @@ impl InternetStream {
         let connection = self.connection.clone();
         move |profile| {
             let mut packet = PROFILE_TAG.to_vec();
+            // Older senders ignore the extra capability advertisement.
+            if profile == 4 {
+                let mut capability = packet.clone();
+                capability.push(if cfg!(target_os = "android") { 6 } else { 5 });
+                let _ = connection.send_datagram(capability.into());
+            }
             packet.push(profile);
             let _ = connection.send_datagram(packet.into());
         }
@@ -370,8 +390,11 @@ impl InternetStream {
         let output = preference.0.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
-                if let Some([profile @ 1..=4]) = packet.strip_prefix(PROFILE_TAG) {
-                    output.store(*profile, Ordering::Relaxed);
+                if let Some([profile @ 1..=7]) = packet.strip_prefix(PROFILE_TAG) {
+                    let old = output.load(Ordering::Relaxed);
+                    if (*profile < 4 || *profile > old) || old < 4 {
+                        output.store(*profile, Ordering::Relaxed);
+                    }
                 }
             }
         });
@@ -456,6 +479,16 @@ impl InternetStream {
         selected_ip_path(&self.connection)
     }
 
+    pub fn path_rtt(&self) -> impl Fn() -> Option<Duration> + use<> {
+        let connection = self.connection.clone();
+        move || {
+            connection
+                .paths()
+                .iter()
+                .find(|p| p.is_selected())
+                .map(|p| p.rtt())
+        }
+    }
     pub fn route_reader(&self) -> impl Fn() -> Option<bool> + use<> {
         let connection = self.connection.clone();
         move || selected_ip_path(&connection)
@@ -565,12 +598,18 @@ fn selected_ip_path(connection: &Connection) -> Option<bool> {
 pub struct VideoPreference(Arc<AtomicU8>);
 
 impl VideoPreference {
+    pub fn adaptive(&self) -> bool {
+        self.0.load(Ordering::Relaxed) >= 5
+    }
+    pub fn hardware(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 6
+    }
     pub fn get(&self) -> VideoProfile {
         match self.0.load(Ordering::Relaxed) {
             1 => VideoProfile::Fast,
             2 => VideoProfile::Balanced,
             3 => VideoProfile::Sharp,
-            4 => VideoProfile::Native,
+            4..=7 => VideoProfile::Native,
             _ => VideoProfile::Legacy,
         }
     }

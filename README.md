@@ -40,7 +40,7 @@ Para verificar os binários antes de disponibilizá-los, anote a tag com uma lin
 
 **Encerrar sessão** desconecta a transmissão atual. O PC volta a aguardar conexões enquanto o OneDesk estiver aberto, inclusive de aparelhos já pareados. **Revogar convites anteriores** derruba uma conexão recebida em andamento e exige um novo convite dos aparelhos pareados. Para deixar o PC indisponível, escolha **Finalizar OneDesk** na bandeja do Windows. A identidade do transmissor e os convites salvos são protegidos pela conta do Windows e mantidos ao atualizar o OneDesk.
 
-A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O vídeo pode usar JPEG ou o modo nativo sem perdas. O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
+A sessão é criptografada de ponta a ponta. Os novos convites do painel incluem endereços para tentar uma conexão direta. Quando a rede impede a rota direta, o Iroh usa os [relays públicos de teste](https://docs.iroh.computer/add-a-relay), sujeitos a disponibilidade e limites de tráfego. O vídeo negocia o modo adaptativo entre versões compatíveis e mantém JPEG e o formato nativo para os demais dispositivos. O modo nativo usa as dimensões originais do PC, até 4096 pixels por lado e 4096 × 2160 pixels no total. Os comandos `OneDesk.exe host-online` e `OneDesk.exe view-online` continuam disponíveis para sessões avulsas.
 
 ## Controlar um PC Windows
 
@@ -77,4 +77,19 @@ Com Windows e Android na versão 0.5.25 ou posterior, você também pode copiar 
 
 No Android, cada PC é salvo após receber o primeiro quadro. Em **Computadores recentes**, toque no cartão para reconectar ou use **Renomear** e **Remover** no computador escolhido.
 
-O Android solicita **Nativo sem perdas** automaticamente. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG. Use o botão de três pontos para abrir ou fechar o teclado virtual ou encerrar a sessão.
+O Android solicita vídeo adaptativo automaticamente. O modo nativo preserva os valores RGB da captura e transmite regiões alteradas com LZ4 e verificação CRC. Conexões sem suporte ao modo nativo continuam usando JPEG. Use o botão de três pontos para abrir ou fechar o teclado virtual ou encerrar a sessão.
+
+## Latência de vídeo
+
+A partir da versão 0.5.37 nas duas pontas, o transmissor compara amostras dos quadros para identificar movimento amplo. Em repouso envia regiões em resolução original. Durante o movimento pode usar H.264 de baixa latência em hardware, para dimensões pares de até 1920 × 1080, ou JPEG adaptado ao tempo de confirmação. A imagem volta ao formato sem perdas após cerca de 180 ms sem movimento amplo, mais o tempo de processamento e entrega do quadro completo. O vídeo usa um fluxo QUIC ordenado. As confirmações no Windows, após o primeiro quadro, indicam entrega do quadro decodificado à janela e podem anteceder a apresentação.
+
+No Windows, a captura tenta usar o adaptador do monitor principal e recorre ao GDI se necessário. A apresentação na aba usa Direct3D com alternativa GDI. No Android, o MediaCodec envia o vídeo para uma superfície e a imagem sem perdas usa um bitmap. A qualidade é automática.
+
+Para uma distribuição com relay próprio, defina `ONEDESK_RELAY_URL` com a URL HTTPS de um relay Iroh confiável ao compilar ambos os aplicativos. Ele se soma aos servidores padrão. Não inclua credenciais na URL. O aplicativo não aceita servidores desconhecidos enviados em convites.
+
+### Verificar desempenho
+
+- Em dois PCs Windows, inicie o OneDesk com `ONEDESK_INTERNAL_DIAGNOSTICS=1` no ambiente dos processos. No transmissor, execute também `OneDesk.exe --control-test-target` com essa variável.
+- Na sessão do visualizador, pressione F8, clique repetidamente no centro do alvo e espere a cor mudar entre os cliques. Pressione F8 para concluir ou aguarde 60 segundos. F9 abre a pasta dos CSVs.
+- Execute `python scripts/analyze-diagnostic.py caminho-do-relatorio.csv caminho-do-relatorio.controle.csv`. Compare rotas e métodos de captura separadamente. Verifique também as amostras sem resposta. A medição termina no envio à janela. Para medir o tempo até a atualização física da tela, use uma câmera de alta velocidade.
+- O comando `cargo test --release --test native_screen latency_local_codec -- --ignored --nocapture` compara o formato nativo e a alternativa JPEG com imagens sintéticas em memória. Exclui captura, rede e apresentação. Use `cargo test --release --lib hardware_roundtrip -- --ignored --nocapture` para testar H.264 em um PC com suporte de hardware.

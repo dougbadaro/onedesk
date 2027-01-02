@@ -57,6 +57,7 @@ public final class SessionActivity extends Activity {
     private static final int NATIVE_VIDEO_PROFILE = 4;
     private long lastProfileSent = -3000;
     private ScreenView screen;
+    private MotionVideo motion;
     private Viewer viewer;
     private SavedPc savedPc;
     private RemoteKeyboard keyboard;
@@ -104,6 +105,8 @@ public final class SessionActivity extends Activity {
         screen = new ScreenView(this);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        motion = new MotionVideo(this);
+        viewport.addView(motion, new FrameLayout.LayoutParams(-1,-1));
         viewport.addView(screen.cursorOverlay(), new FrameLayout.LayoutParams(-1, -1));
         viewport.addView(sessionStatus, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         viewport.addView(menu, new FrameLayout.LayoutParams(dp(48), dp(48),
@@ -347,9 +350,14 @@ public final class SessionActivity extends Activity {
             }
         }
 
-        public synchronized void drawFrame(int[] pixels, int width, int height) {
+        public boolean drawVideo(java.nio.ByteBuffer data, int width, int height) {
+            return !cancelled && motion.decode(data, width, height);
+        }
+
+        public synchronized void drawFrame(java.nio.ByteBuffer pixels, int width, int height) {
             if (cancelled) return;
             screen.drawFrame(pixels, width, height);
+            motion.hideFrame();
             if (!firstFrame) {
                 firstFrame = true;
                 runOnUiThread(() -> {
@@ -386,6 +394,7 @@ public final class SessionActivity extends Activity {
                 synchronized (this) {
                     nativeHandle = 0;
                 }
+                motion.closeDecoder();
                 // Keep the endpoint alive until its disconnect reaches the host.
                 if (handle != 0) nativeClose(handle);
             }

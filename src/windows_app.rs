@@ -248,7 +248,7 @@ fn view_online(saved_route: bool, parent: Option<usize>) -> Result<()> {
     let close = stream.closer();
     let network = ViewerNetwork {
         latency: stream.watch_latency(),
-        profile: Box::new(stream.profile_sender()),
+        profile: Arc::new(stream.profile_sender()),
         route: Box::new(stream.route_reader()),
         control: saved_route.then(|| Arc::new(stream.control_channel(true)) as control_view::Open),
     };
@@ -321,6 +321,7 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
     let latency = stream.latency_sender();
     let profile = stream.watch_profile();
     let send_probe = stream.capture_probe_sender();
+    let rtt = stream.path_rtt();
     let (writer, reader) = stream.split_video();
     let mut pipeline = video_feedback::Pipeline::new(reader);
     share_session(
@@ -328,7 +329,12 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
         true,
         latency,
         profile,
-        |_, event| pipeline.feedback(event),
+        |_, event| {
+            if matches!(event, Feedback::BeforeCapture) {
+                pipeline.rtt = rtt();
+            }
+            pipeline.feedback(event)
+        },
         |frame, sequence, backend, captured| {
             if let Some(probe) = probes
                 .as_ref()
@@ -376,8 +382,9 @@ fn share_session<W: Write>(
     let mut first = true;
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
-    let mut update_latency = |ack: Option<Acknowledged>| {
+    let mut update_latency = |ack: Option<Acknowledged>, native: &mut protocol::AdaptiveEncoder| {
         if let Some(Acknowledged { frame, elapsed }) = ack {
+            native.feedback(elapsed);
             if let Some(report) = samples.push(elapsed, frame.preparation) {
                 latency(frame.sequence, report);
             } else if first {
@@ -395,13 +402,26 @@ fn share_session<W: Write>(
             first = false;
         }
     };
-    let mut native = protocol::NativeEncoder::default();
+    let mut native = protocol::AdaptiveEncoder::default();
     let result = loop {
         match feedback(&mut stream, Feedback::BeforeCapture) {
-            Ok(ack) => update_latency(ack),
+            Ok(ack) => update_latency(ack, &mut native),
             Err(error) => break ShareEnd::Connection(error),
         }
-        match capture.next() {
+        let next = capture.next().map(|item| {
+            item.or_else(|| {
+                native.refresh().map(|(width, height, pixels)| Captured {
+                    frame: CapturedFrame {
+                        width,
+                        height,
+                        pixels,
+                    },
+                    at: Instant::now(),
+                    backend: 0,
+                })
+            })
+        });
+        match next {
             Ok(Some(Captured {
                 frame,
                 at: captured,
@@ -413,6 +433,8 @@ fn share_session<W: Write>(
                     && protocol::NativeEncoder::supports(frame.width, frame.height)
                 {
                     observe_capture(&frame, sequence, backend, captured);
+                    native.set_lossless_only(!profile.adaptive());
+                    native.set_hardware(profile.hardware());
                     native.write(
                         &mut stream,
                         sequence,
@@ -462,7 +484,7 @@ fn share_session<W: Write>(
                     preparation,
                 };
                 match feedback(&mut stream, Feedback::Frame(frame)) {
-                    Ok(ack) => update_latency(ack),
+                    Ok(ack) => update_latency(ack, &mut native),
                     Err(error) => break ShareEnd::Connection(error),
                 }
                 last_send = Instant::now();
@@ -509,7 +531,7 @@ const NATIVE_PROFILE: u8 = 4;
 
 struct ViewerNetwork {
     latency: Latency,
-    profile: Box<dyn Fn(u8)>,
+    profile: Arc<dyn Fn(u8) + Send + Sync>,
     route: Box<dyn Fn() -> Option<bool>>,
     control: Option<control_view::Open>,
 }
@@ -547,25 +569,40 @@ fn display(
     println!("Tela conectada.");
 
     let (frame_sender, frames) = sync_channel(0);
-    let (ack_sender, acks) = sync_channel::<u32>(1);
+    if let Some(n) = &network {
+        native.prepare_decoder(n.profile.clone());
+    }
+    // Rendezvous bounds decoded frames. Read the next delta while the UI draws.
+    let downgrade = network.as_ref().map(|n| n.profile.clone());
     let receiver = thread::spawn(move || -> Result<()> {
         loop {
             let reading = Instant::now();
             let frame = match protocol::read_viewer_frame(&mut stream, &mut native) {
                 Ok(Some(frame)) => frame,
-                Ok(None) => continue,
+                Ok(None) => {
+                    if let Some(sequence) = native.take_rejected() {
+                        if let Some(profile) = &downgrade {
+                            profile(7);
+                        }
+                        protocol::write_ack(&mut stream, sequence)?;
+                    }
+                    continue;
+                }
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(error) => {
                     protocol::acknowledge_capture_error(&mut stream, &error);
                     return Err(error.into());
                 }
             };
+            if frame.native_full
+                && let Some(notify) = &downgrade
+            {
+                native.prepare_decoder(notify.clone())
+            }
+            let sequence = frame.frame.sequence;
             if frame_sender.send((frame, reading.elapsed())).is_err() {
                 return Ok(());
             }
-            let Ok(sequence) = acks.recv() else {
-                return Ok(());
-            };
             protocol::write_ack(&mut stream, sequence)?;
         }
     });
@@ -663,15 +700,11 @@ fn display(
                 if display.is_err() {
                     break;
                 }
-                let sequence = frame.frame.sequence;
                 displayed = frame;
                 if let Some(control) = &mut control
                     && window.visible()
                 {
                     control.inspect(&displayed.frame);
-                }
-                if ack_sender.send(sequence).is_err() {
-                    break;
                 }
                 if let Some(active) = &mut report
                     && active
@@ -704,7 +737,7 @@ fn display(
     drop(window);
     drop(displayed);
     drop(frames);
-    drop(ack_sender);
+
     close();
     let network = receiver
         .join()

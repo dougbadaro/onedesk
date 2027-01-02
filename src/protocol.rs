@@ -3,7 +3,19 @@ use std::time::{Duration, Instant};
 
 use lz4_flex::block;
 
+mod adaptive;
+#[cfg(windows)]
+mod avc;
+const AVC_FLAG: u32 = 1 << 29;
+const AVC_LIMIT: usize = 1024 * 1024;
+pub struct AvcPacket {
+    pub sequence: u32,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
 mod native;
+pub use adaptive::AdaptiveEncoder;
 pub use native::{NativeDecoder, NativeEncoder};
 
 const HEADER_LEN: usize = 16;
@@ -39,6 +51,7 @@ impl VideoProfile {
 
 #[derive(Debug)]
 pub struct Frame {
+    pub desktop: (usize, usize),
     pub sequence: u32,
     pub width: usize,
     pub height: usize,
@@ -46,6 +59,7 @@ pub struct Frame {
 }
 
 pub struct ReceivedFrame {
+    pub avc: bool,
     pub frame: Frame,
     pub native_tiles: Option<usize>,
     pub native_full: bool,
@@ -284,6 +298,56 @@ fn read_frame_inner(
         return Err(io::Error::other(RemoteCaptureError(message.to_owned())));
     }
     let bytes = frame_bytes(width, height)?;
+    if encoded_length & AVC_FLAG != 0 {
+        let decoder = native.ok_or_else(|| invalid("AVC não negociado"))?;
+        let length = (encoded_length & !AVC_FLAG) as usize;
+        if sequence == 0
+            || !(2..=AVC_LIMIT).contains(&length)
+            || !(128..=1920).contains(&width)
+            || !(128..=1080).contains(&height)
+            || width % 2 + height % 2 != 0
+            || decoder.desktop() != Some((width as usize, height as usize))
+        {
+            return Err(invalid("Quadro AVC inválido"));
+        }
+        let mut data = vec![0u8; length];
+        reader.read_exact(&mut data)?;
+        #[cfg(windows)]
+        let start = Instant::now();
+        decoder.reset();
+        if decoder.passthrough {
+            decoder.pending = Some(AvcPacket {
+                sequence,
+                width,
+                height,
+                data,
+            });
+            return Ok(None);
+        }
+        #[cfg(not(windows))]
+        return Err(invalid("AVC indisponível"));
+        #[cfg(windows)]
+        let Some(pixels) = decoder.avc.decode(width, height, data) else {
+            decoder.avc.disabled = true;
+            decoder.rejected = Some(sequence);
+            return Ok(None);
+        };
+        #[cfg(windows)]
+        return Ok(Some(ReceivedFrame {
+            avc: true,
+            frame: Frame {
+                sequence,
+                width: width as usize,
+                height: height as usize,
+                desktop: (width as usize, height as usize),
+                pixels,
+            },
+            native_tiles: None,
+            native_full: false,
+            wire_bytes: HEADER_LEN + length,
+            decode_time: start.elapsed(),
+        }));
+    }
     if encoded_length & NATIVE_FLAG != 0 {
         let native = native.ok_or_else(|| invalid("Quadro nativo não negociado"))?;
         if sequence == 0 || encoded_length & JPEG_FLAG != 0 {
@@ -322,11 +386,17 @@ fn read_frame_inner(
     } else {
         decode_lz4(&compressed, bytes)?
     };
+    let mut desktop = (width as usize, height as usize);
     if let Some(native) = native {
+        if jpeg && let Some(original) = native.desktop() {
+            desktop = original;
+        }
         native.reset();
     }
     Ok(Some(ReceivedFrame {
+        avc: false,
         frame: Frame {
+            desktop,
             sequence,
             width: width as usize,
             height: height as usize,

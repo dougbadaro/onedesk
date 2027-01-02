@@ -1,6 +1,6 @@
 [package]
 name = "onedesk"
-version = "0.5.36"
+version = "0.5.37"
 edition = "2024"
 rust-version = "1.92"
 
@@ -11,6 +11,10 @@ resolver = "3"
 
 [build-dependencies]
 embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies.hwmedia]
+version = "=0.2.0"
+default-features = false
 
 [dependencies]
 crc32fast = "1"
@@ -25,7 +29,9 @@ subtle = "2.6"
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "time"] }
 
 [target.'cfg(windows)'.dependencies]
-dxgi-capture-rs = "1.2.2"
+yuv = "0.8.24"
+bytemuck = "1"
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Variant", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Foundation_Numerics", "Win32_UI_WindowsAndMessaging"] }
 minifb = { version = "0.28", default-features = false }
 native-windows-gui = { version = "=1.0.13", default-features = false, features = ["clipboard", "frame", "image-decoder", "image-list", "list-view", "notice", "progress-bar"] }
 raw-window-handle = "0.6"

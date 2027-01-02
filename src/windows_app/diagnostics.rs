@@ -100,6 +100,7 @@ impl Report {
         let (codec, integrity) = match frame.native_tiles {
             Some(_) if frame.native_full => ("native_full", "crc32_ok"),
             Some(_) => ("native_delta", "crc32_ok"),
+            None if frame.avc => ("h264", "n/a"),
             None => ("legacy", "n/a"),
         };
         let pixels = &frame.frame;
@@ -272,7 +273,9 @@ mod tests {
         report
             .frame(
                 &ReceivedFrame {
+                    avc: false,
                     frame: Frame {
+                        desktop: (1920, 1080),
                         sequence: 2,
                         width: 1920,
                         height: 1080,

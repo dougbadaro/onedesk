@@ -6,12 +6,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dxgi_capture_rs::{CaptureError, DXGIManager};
+mod desktop;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDCW,
-    CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
-    DISPLAY_DEVICEW, DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
+    CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS,
     EnumDisplaySettingsW, GdiFlush, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint, SRCCOPY, SelectObject,
 };
@@ -105,59 +104,61 @@ impl Drop for LatestCapture {
 
 pub enum DesktopCapture {
     Dxgi {
-        capture: Box<DXGIManager>,
+        capture: Box<desktop::Desktop>,
         first_frame_deadline: Option<Instant>,
     },
-    Gdi(GdiCapture),
+    Gdi(GdiCapture, Instant),
 }
 
 impl DesktopCapture {
     pub fn backend(&self) -> u32 {
         match self {
             Self::Dxgi { .. } => 1,
-            Self::Gdi(_) => 2,
+            Self::Gdi(..) => 2,
         }
     }
     pub fn new() -> io::Result<Self> {
-        match DXGIManager::new(16) {
-            Ok(capture) if dxgi_geometry_identifies_primary(capture.geometry()) => Ok(Self::Dxgi {
+        match desktop::Desktop::new() {
+            Ok(capture) => Ok(Self::Dxgi {
                 capture: Box::new(capture),
                 first_frame_deadline: Some(Instant::now() + Duration::from_secs(2)),
             }),
-            Ok(_) => {
-                Self::fallback("Não foi possível confirmar que a saída DXGI é o monitor principal")
-            }
-            Err(error) => Self::fallback(error),
+            Err(e) => Self::fallback(e),
         }
     }
-
     pub fn frame(&mut self) -> io::Result<Option<CapturedFrame>> {
         match self {
             Self::Dxgi {
                 capture,
                 first_frame_deadline,
-            } => match capture.capture_frame_components() {
-                Ok((pixels, (width, height))) => {
+            } => match capture.next() {
+                Ok(Some(frame)) => {
                     *first_frame_deadline = None;
-                    Ok(Some(CapturedFrame {
-                        pixels,
-                        width: width as u32,
-                        height: height as u32,
-                    }))
+                    Ok(Some(frame))
                 }
-                Err(CaptureError::Timeout)
-                    if first_frame_deadline.is_some_and(|deadline| Instant::now() >= deadline) =>
-                {
-                    *self = Self::fallback("O DXGI não entregou o primeiro quadro")?;
-                    self.frame()
-                }
-                Err(CaptureError::Timeout) => Ok(None),
-                Err(error) => {
-                    *self = Self::fallback(error)?;
+                Ok(None) if first_frame_deadline.is_none_or(|d| Instant::now() < d) => Ok(None),
+                result => {
+                    *self = Self::fallback(
+                        result
+                            .err()
+                            .map_or_else(|| "Timeout".to_owned(), |e| e.to_string()),
+                    )?;
                     self.frame()
                 }
             },
-            Self::Gdi(capture) => capture.frame().map(Some),
+            Self::Gdi(capture, retry) => {
+                if Instant::now() >= *retry {
+                    *retry = Instant::now() + Duration::from_secs(10);
+                    if let Ok(next) = desktop::Desktop::new() {
+                        *self = Self::Dxgi {
+                            capture: Box::new(next),
+                            first_frame_deadline: Some(Instant::now() + Duration::from_secs(2)),
+                        };
+                        return self.frame();
+                    }
+                }
+                capture.frame().map(Some)
+            }
         }
     }
 
@@ -187,7 +188,7 @@ impl DesktopCapture {
             io::Error::other(format!("O Windows não disponibilizou um monitor para captura. Mantenha o monitor ativo e a sessão desbloqueada. DXGI: {reason:?}. GDI: {error}"))
         })?;
         println!("Captura de compatibilidade GDI ativa ({transition}).");
-        Ok(Self::Gdi(capture))
+        Ok(Self::Gdi(capture, Instant::now() + Duration::from_secs(10)))
     }
 }
 
@@ -210,33 +211,6 @@ fn display_size(device: &[u16; 32]) -> Option<(usize, usize)> {
     };
     let ok = unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) };
     (ok != 0).then_some((mode.dmPelsWidth as usize, mode.dmPelsHeight as usize))
-}
-
-fn dxgi_geometry_identifies_primary(size: (usize, usize)) -> bool {
-    let Ok(primary) = primary_device() else {
-        return false;
-    };
-    if display_size(&primary) != Some(size) {
-        return false;
-    }
-    for index in 0.. {
-        let mut device = DISPLAY_DEVICEW {
-            cb: size_of::<DISPLAY_DEVICEW>() as u32,
-            ..Default::default()
-        };
-        if unsafe { EnumDisplayDevicesW(null_mut(), index, &mut device, 0) } == 0 {
-            return true;
-        }
-        if device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0
-            && device.DeviceName != primary
-            && display_size(&device.DeviceName).is_none_or(|other| other == size)
-        {
-            // The DXGI wrapper exposes only dimensions. Use a named GDI device if
-            // another output could be mistaken for the primary monitor.
-            return false;
-        }
-    }
-    false
 }
 
 pub struct GdiCapture {
@@ -324,7 +298,7 @@ impl GdiCapture {
     fn frame(&mut self) -> io::Result<CapturedFrame> {
         let now = Instant::now();
         std::thread::sleep(self.next_frame.saturating_duration_since(now));
-        self.next_frame = Instant::now() + Duration::from_millis(24);
+        self.next_frame = Instant::now() + Duration::from_micros(16_667);
         // GdiFlush completes the draw before the CPU reads the DIB's 32-bit pixels.
         let pixels = unsafe {
             if BitBlt(

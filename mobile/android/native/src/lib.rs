@@ -224,28 +224,60 @@ fn receive(env: &mut JNIEnv<'_>, handle: jlong, screen: &JObject<'_>) -> Result<
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "A sessão foi encerrada."))?;
     let mut stream = session.stream.lock().unwrap();
     let mut decoder = session.native.lock().unwrap();
+    decoder.use_surface();
     let received = loop {
         match protocol::read_viewer_frame(&mut *stream, &mut decoder) {
             Ok(Some(frame)) => break frame,
-            Ok(None) => continue,
+            Ok(None) => {
+                if let Some(mut packet) = decoder.take_avc() {
+                    // JNI consumes the Annex B input before returning; do not retain this pointer.
+                    let buffer = unsafe {
+                        env.new_direct_byte_buffer(packet.data.as_mut_ptr(), packet.data.len())?
+                    };
+                    let ok = env
+                        .call_method(
+                            screen,
+                            "drawVideo",
+                            "(Ljava/nio/ByteBuffer;II)Z",
+                            &[
+                                JValue::Object(buffer.as_ref()),
+                                JValue::Int(packet.width as i32),
+                                JValue::Int(packet.height as i32),
+                            ],
+                        )?
+                        .z()?;
+                    if !ok {
+                        (session.send_profile)(7);
+                    }
+                    protocol::write_ack(&mut *stream, packet.sequence)?;
+                    return Ok(());
+                }
+                if let Some(sequence) = decoder.take_rejected() {
+                    (session.send_profile)(7);
+                    protocol::write_ack(&mut *stream, sequence)?;
+                }
+                continue;
+            }
             Err(error) => {
                 protocol::acknowledge_capture_error(&mut *stream, &error);
                 return Err(error.into());
             }
         }
     };
-    let frame = received.frame;
-    let colors: Vec<i32> = frame
-        .pixels
-        .iter()
-        .map(|pixel| (pixel | 0xff00_0000) as i32)
-        .collect();
-    let pixels = env.new_int_array(colors.len() as i32)?;
-    env.set_int_array_region(&pixels, 0, &colors)?;
+    let mut frame = received.frame;
+    // Android ARGB_8888 stores RGBA bytes on little-endian ARM64.
+    for pixel in &mut frame.pixels {
+        *pixel = (*pixel << 8).swap_bytes() | 0xff00_0000;
+    }
+    // SAFETY: drawFrame synchronously copies into the Bitmap, never stores the
+    // buffer, and the Vec remains alive and exclusively borrowed until return.
+    let pixels = unsafe {
+        env.new_direct_byte_buffer(frame.pixels.as_mut_ptr().cast(), frame.pixels.len() * 4)?
+    };
     env.call_method(
         screen,
         "drawFrame",
-        "([III)V",
+        "(Ljava/nio/ByteBuffer;II)V",
         &[
             JValue::Object(pixels.as_ref()),
             JValue::Int(frame.width as i32),

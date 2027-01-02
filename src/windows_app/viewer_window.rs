@@ -14,6 +14,8 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+mod gpu;
+
 pub(super) enum ViewerWindow {
     Standalone(Box<Window>),
     Embedded(Embedded),
@@ -107,6 +109,7 @@ pub(super) struct Embedded {
     keys: Rc<Cell<u8>>,
     enlarge: Rc<Cell<bool>>,
     size: (i32, i32),
+    renderer: Rc<RefCell<Option<gpu::Renderer>>>,
 }
 
 impl Embedded {
@@ -134,6 +137,8 @@ impl Embedded {
         let frame = Rc::new(RefCell::new(None::<Rc<ReceivedFrame>>));
         let pressed = keys.clone();
         let pixels = frame.clone();
+        let renderer = Rc::new(RefCell::new(gpu::Renderer::new(hwnd).ok()));
+        let painter = renderer.clone();
         let enlarge = Rc::new(Cell::new(false));
         let scaling = enlarge.clone();
         let handle = nwg::ControlHandle::Hwnd(hwnd.cast());
@@ -144,7 +149,8 @@ impl Embedded {
                     WM_PAINT => {
                         let mut paint = PAINTSTRUCT::default();
                         let dc = unsafe { BeginPaint(hwnd, &mut paint) };
-                        draw(
+                        paint_frame(
+                            &painter,
                             hwnd,
                             dc,
                             pixels.borrow().as_deref().map(|packet| &packet.frame),
@@ -209,6 +215,7 @@ impl Embedded {
             keys,
             enlarge,
             size: (0, 0),
+            renderer,
         };
         window.update(None);
         Ok(window)
@@ -243,7 +250,8 @@ impl Embedded {
             *self.frame.borrow_mut() = Some(frame.clone());
             if unsafe { IsWindowVisible(self.hwnd) } != 0 {
                 let dc = unsafe { GetDC(self.hwnd) };
-                draw(
+                paint_frame(
+                    &self.renderer,
                     self.hwnd,
                     dc,
                     Some(&frame.frame),
@@ -277,6 +285,28 @@ impl Drop for Embedded {
     }
 }
 
+fn paint_frame(
+    renderer: &RefCell<Option<gpu::Renderer>>,
+    hwnd: HWND,
+    dc: HDC,
+    frame: Option<&Frame>,
+    clear: bool,
+    enlarge: bool,
+) {
+    if let Some(frame) = frame {
+        let Ok(mut slot) = renderer.try_borrow_mut() else {
+            return;
+        };
+        if let Some(gpu) = slot.as_mut() {
+            if gpu.present(hwnd, frame, enlarge).is_ok() {
+                return;
+            }
+            *slot = None;
+        }
+    }
+    draw(hwnd, dc, frame, clear, enlarge)
+}
+
 fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool, enlarge: bool) {
     if dc.is_null() {
         return;
@@ -291,11 +321,7 @@ fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool, enlarge: bool) 
         }
     }
     let Some(frame) = frame else { return };
-    let (x, y, width, height) = fit(
-        (rect.right, rect.bottom),
-        (frame.width, frame.height),
-        enlarge,
-    );
+    let (x, y, width, height) = fit((rect.right, rect.bottom), frame.desktop, enlarge);
     if clear {
         let edge = RECT {
             left: x - 1,

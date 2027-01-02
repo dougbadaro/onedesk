@@ -181,7 +181,7 @@ impl Viewer {
         mut report: Option<&mut Report>,
         route: u8,
     ) -> io::Result<()> {
-        self.hook.state.borrow_mut().dimensions = (frame.width, frame.height);
+        self.hook.state.borrow_mut().dimensions = frame.desktop;
         if report.is_none() {
             self.probes.clear();
         }
@@ -979,6 +979,7 @@ mod tests {
     #[test]
     fn visual_marker_requires_the_entire_patch() {
         let mut frame = Frame {
+            desktop: (100, 100),
             width: 100,
             height: 100,
             sequence: 4,
