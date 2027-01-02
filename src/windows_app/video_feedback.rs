@@ -17,6 +17,7 @@ pub(super) struct SentFrame {
 pub(super) struct Acknowledged {
     pub frame: SentFrame,
     pub elapsed: Duration,
+    pub path_rtt: Option<Duration>,
 }
 
 pub(super) enum Feedback {
@@ -35,6 +36,7 @@ pub(super) fn synchronous(
             protocol::read_ack(reader, frame.sequence)?;
             Ok(Some(Acknowledged {
                 frame,
+                path_rtt: None,
                 elapsed: frame.captured.elapsed(),
             }))
         }
@@ -59,6 +61,7 @@ impl Pipeline {
                 let result =
                     protocol::read_ack(&mut reader, frame.sequence).map(|()| Acknowledged {
                         frame,
+                        path_rtt: None,
                         elapsed: frame.captured.elapsed(),
                     });
                 let failed = result.is_err();
@@ -124,7 +127,8 @@ impl Pipeline {
     }
 
     fn confirm(&mut self, result: io::Result<Acknowledged>) -> io::Result<Acknowledged> {
-        let ack = result?;
+        let mut ack = result?;
+        ack.path_rtt = self.rtt;
         self.pending -= 1;
         self.limit = match self.rtt {
             Some(rtt)
@@ -197,6 +201,7 @@ mod tests {
             pipeline
                 .confirm(Ok(Acknowledged {
                     frame: frame(1),
+                    path_rtt: None,
                     elapsed: Duration::from_millis(elapsed),
                 }))
                 .unwrap();

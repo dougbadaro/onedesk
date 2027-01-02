@@ -30,6 +30,12 @@ impl AdaptiveEncoder {
     pub fn set_lossless_only(&mut self, value: bool) {
         self.lossless_only = value;
     }
+    // Do not treat the fixed round trip as an encoder backlog. Cap the
+    // discount because a smoothed path RTT may itself contain queueing.
+    pub fn path_feedback(&mut self, delay: Duration, path_rtt: Option<Duration>) {
+        let baseline = path_rtt.unwrap_or_default().min(Duration::from_millis(40));
+        self.feedback(delay.saturating_sub(baseline));
+    }
     pub fn feedback(&mut self, delay: Duration) {
         let sample = delay.as_micros().min(250_000) as u64;
         self.delay_us = if sample >= self.delay_us {
@@ -168,6 +174,15 @@ mod tests {
                 .unwrap();
             assert!(result.native_full);
         }
+    }
+
+    #[test]
+    fn a_steady_round_trip_does_not_force_low_resolution() {
+        let mut enc = AdaptiveEncoder::default();
+        enc.path_feedback(Duration::from_millis(50), Some(Duration::from_millis(34)));
+        assert_eq!(enc.delay_us, 16000);
+        enc.path_feedback(Duration::from_millis(120), Some(Duration::from_millis(110)));
+        assert_eq!(enc.delay_us, 80000);
     }
 
     #[test]

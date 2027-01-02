@@ -53,11 +53,11 @@ fn executable_sends_a_real_desktop_frame() {
     let mut stream = session::connect(TcpStream::connect(addr).unwrap(), cert, &code).unwrap();
     let frame = protocol::read_frame(&mut stream)
         .unwrap()
-        .expect("O DXGI não enviou um quadro inicial");
+        .expect("O transmissor não enviou um quadro inicial");
     assert_eq!(frame.pixels.len(), frame.width * frame.height);
     protocol::write_ack(&mut stream, frame.sequence).unwrap();
     println!(
-        "Quadro DXGI recebido em loopback: {}x{}",
+        "Quadro recebido em loopback: {}x{}",
         frame.width, frame.height
     );
 }

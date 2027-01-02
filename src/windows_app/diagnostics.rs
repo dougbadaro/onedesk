@@ -284,6 +284,7 @@ impl Report {
             match capture_backend {
                 Some(1) => "DXGI",
                 Some(2) => "GDI",
+                Some(3) => "WGC",
                 _ => "",
             }
         )

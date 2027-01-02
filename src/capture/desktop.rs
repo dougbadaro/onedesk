@@ -61,29 +61,11 @@ impl Desktop {
                     {
                         return Err(E_FAIL.into());
                     }
-                    let mut staging = None;
-                    device.CreateTexture2D(
-                        &D3D11_TEXTURE2D_DESC {
-                            Width: width,
-                            Height: height,
-                            MipLevels: 1,
-                            ArraySize: 1,
-                            Format: d.ModeDesc.Format,
-                            SampleDesc: DXGI_SAMPLE_DESC {
-                                Count: 1,
-                                Quality: 0,
-                            },
-                            Usage: D3D11_USAGE_STAGING,
-                            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                            ..Default::default()
-                        },
-                        None,
-                        Some(&mut staging),
-                    )?;
+                    let staging = staging_texture(&device, width, height)?;
                     return Ok(Self {
                         duplication,
                         context: context.ok_or(E_FAIL)?,
-                        staging: staging.ok_or(E_FAIL)?,
+                        staging,
                         width,
                         height,
                         initialized: false,
@@ -122,30 +104,9 @@ impl Desktop {
             if !changed {
                 return Ok(None);
             }
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context
-                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let pitch = map.RowPitch as usize;
-            let row = self.width as usize * 4;
-            let mut pixels = Vec::with_capacity(row * self.height as usize);
-            if !map.pData.is_null() && pitch >= row {
-                for y in 0..self.height as usize {
-                    pixels.extend_from_slice(std::slice::from_raw_parts(
-                        map.pData.cast::<u8>().add(y * pitch),
-                        row,
-                    ));
-                }
-            }
-            self.context.Unmap(&self.staging, 0);
-            if pixels.is_empty() {
-                return Err(E_FAIL.into());
-            }
+            let result = readback(&self.context, &self.staging, self.width, self.height)?;
             self.initialized = true;
-            Ok(Some(CapturedFrame {
-                pixels,
-                width: self.width,
-                height: self.height,
-            }))
+            Ok(result)
         }
     }
 
@@ -201,6 +162,68 @@ impl Desktop {
                 self.context.CopyResource(&self.staging, texture);
             }
         }
+    }
+}
+
+pub(super) fn staging_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D> {
+    unsafe {
+        let mut staging = None;
+        device.CreateTexture2D(
+            &D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            },
+            None,
+            Some(&mut staging),
+        )?;
+
+        Ok(staging.ok_or(E_FAIL)?)
+    }
+}
+pub(super) fn readback(
+    context: &ID3D11DeviceContext,
+    staging: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+) -> Result<Option<CapturedFrame>> {
+    unsafe {
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let pitch = map.RowPitch as usize;
+        let row = width as usize * 4;
+        let mut pixels = Vec::with_capacity(row * height as usize);
+        if !map.pData.is_null() && pitch >= row {
+            for y in 0..height as usize {
+                pixels.extend_from_slice(std::slice::from_raw_parts(
+                    map.pData.cast::<u8>().add(y * pitch),
+                    row,
+                ));
+            }
+        }
+        context.Unmap(staging, 0);
+        if pixels.is_empty() {
+            return Err(E_FAIL.into());
+        }
+
+        Ok(Some(CapturedFrame {
+            pixels,
+            width,
+            height,
+        }))
     }
 }
 

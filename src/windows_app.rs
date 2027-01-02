@@ -309,7 +309,7 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         |_, _| {},
         VideoPreference::default(),
         video_feedback::synchronous,
-        |_, _, _, _| {},
+        |_, _, _, _| false,
     ))
 }
 
@@ -343,6 +343,7 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
             {
                 send_probe(probe);
             }
+            probes.as_ref().is_some_and(|p| p.preserve_detail(captured))
         },
     )
 }
@@ -371,7 +372,7 @@ fn share_session<W: Write>(
     mut latency: impl FnMut(u32, FrameLatency),
     profile: VideoPreference,
     mut feedback: impl FnMut(&mut W, Feedback) -> io::Result<Option<Acknowledged>>,
-    mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant),
+    mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant) -> bool,
 ) -> ShareEnd {
     let capture = match LatestCapture::start() {
         Ok(capture) => capture,
@@ -384,8 +385,13 @@ fn share_session<W: Write>(
     let mut last_send = Instant::now();
     let mut samples = Samples::new();
     let mut update_latency = |ack: Option<Acknowledged>, native: &mut protocol::AdaptiveEncoder| {
-        if let Some(Acknowledged { frame, elapsed }) = ack {
-            native.feedback(elapsed);
+        if let Some(Acknowledged {
+            frame,
+            elapsed,
+            path_rtt,
+        }) = ack
+        {
+            native.path_feedback(elapsed, path_rtt);
             if let Some(report) = samples.push(elapsed, frame.preparation) {
                 latency(frame.sequence, report);
             } else if first {
@@ -433,8 +439,8 @@ fn share_session<W: Write>(
                     && matches!(selected, protocol::VideoProfile::Native)
                     && protocol::NativeEncoder::supports(frame.width, frame.height)
                 {
-                    observe_capture(&frame, sequence, backend, captured);
-                    native.set_lossless_only(!profile.adaptive());
+                    let interacting = observe_capture(&frame, sequence, backend, captured);
+                    native.set_lossless_only(interacting || !profile.adaptive());
                     native.set_hardware(profile.hardware());
                     native.write(
                         &mut stream,

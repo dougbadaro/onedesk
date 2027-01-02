@@ -7,7 +7,10 @@ pub(super) const FIRST_COLOR: u32 = 0x1961da;
 pub(super) const SECOND_COLOR: u32 = 0xc22f76;
 
 #[derive(Clone, Default)]
-pub(super) struct HostProbe(Arc<Mutex<Option<Click>>>);
+pub(super) struct HostProbe {
+    pending: Arc<Mutex<Option<Click>>>,
+    interaction: Arc<Mutex<Option<Instant>>>,
+}
 
 struct Click {
     id: u32,
@@ -30,8 +33,17 @@ pub(super) fn auto_color(flag: u8) -> u32 {
 }
 
 impl HostProbe {
+    pub(super) fn clicked(&self, at: Instant) {
+        *self.interaction.lock().unwrap() = Some(at);
+    }
+    pub(super) fn preserve_detail(&self, at: Instant) -> bool {
+        self.interaction
+            .lock()
+            .unwrap()
+            .is_some_and(|click| at.saturating_duration_since(click) < Duration::from_millis(550))
+    }
     pub(super) fn automatic(&self, flag: u8, received: Instant) {
-        *self.0.lock().unwrap() = Some(Click {
+        *self.pending.lock().unwrap() = Some(Click {
             id: auto_id(flag),
             x: CENTER,
             y: CENTER,
@@ -46,7 +58,7 @@ impl HostProbe {
             2 => FIRST_COLOR,
             _ => return,
         };
-        *self.0.lock().unwrap() = Some(Click {
+        *self.pending.lock().unwrap() = Some(Click {
             id,
             x,
             y,
@@ -56,7 +68,7 @@ impl HostProbe {
     }
 
     pub(super) fn clear(&self) {
-        self.0.lock().unwrap().take();
+        self.pending.lock().unwrap().take();
     }
 
     pub(super) fn captured(
@@ -66,7 +78,7 @@ impl HostProbe {
         backend: u32,
         at: Instant,
     ) -> Option<CaptureProbe> {
-        let mut pending = self.0.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
         let click = pending.as_ref()?;
         let elapsed = at.checked_duration_since(click.received)?;
         if elapsed >= Duration::from_secs(3) {
@@ -237,6 +249,93 @@ mod tests {
                     "marker failed to appear flag {flag} pixel {pixel:x}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_click_stops_lossy_motion_even_during_full_screen_transitions() {
+        use onedesk::protocol::{AdaptiveEncoder, NativeDecoder, read_viewer_frame};
+        let host = HostProbe::default();
+        let mut enc = AdaptiveEncoder::default();
+        let mut dec = NativeDecoder::default();
+        let at = Instant::now();
+        assert!(!host.preserve_detail(at));
+        let input = host.clone();
+        input.clicked(at);
+        for seq in 1..=10 {
+            if seq == 6 {
+                input.clicked(at + Duration::from_millis(450));
+            }
+            let instant = at + Duration::from_millis(seq * 90);
+            assert!(host.preserve_detail(instant));
+            enc.set_lossless_only(host.preserve_detail(instant));
+            let mut packet = Vec::new();
+            enc.write(
+                &mut packet,
+                seq as u32,
+                800,
+                600,
+                vec![seq as u8; 800 * 600 * 4],
+            )
+            .unwrap()
+            .unwrap();
+            let frame = read_viewer_frame(&mut packet.as_slice(), &mut dec)
+                .unwrap()
+                .unwrap();
+            assert!(frame.native_tiles.is_some());
+            assert_eq!(frame.frame.pixels[0], seq as u32 * 0x010101);
+        }
+        assert!(!host.preserve_detail(at + Duration::from_millis(1000)));
+    }
+
+    #[test]
+    #[ignore = "visible local marker; no keyboard or mouse events, no screen data stored or sent"]
+    fn compare_capture_backends() {
+        use crate::capture::{DesktopCapture, LatestCapture};
+        let paint = painter();
+        for kind in [2, 3, 1] {
+            let cap =
+                LatestCapture::start_with(move || DesktopCapture::for_benchmark(kind)).unwrap();
+            let started = Instant::now();
+            let available = loop {
+                match cap.next() {
+                    Ok(Some(_)) => break true,
+                    Ok(None) if started.elapsed() < Duration::from_secs(3) => continue,
+                    _ => break false,
+                }
+            };
+            if !available {
+                println!("backend {kind} unavailable");
+                continue;
+            };
+            let mut timings = vec![];
+            for i in 0..33 {
+                let flag = AUTO + kind as u8 * 40 + i;
+                let host = HostProbe::default();
+                let at = Instant::now();
+                host.automatic(flag, at);
+                paint.send(auto_color(flag)).unwrap();
+                loop {
+                    assert!(at.elapsed() < Duration::from_secs(3));
+                    if let Some(captured) = cap.next().unwrap()
+                        && host
+                            .captured(&captured.frame, 1, kind, captured.at)
+                            .is_some()
+                    {
+                        assert_eq!(captured.backend, kind);
+                        if i > 2 {
+                            timings.push(captured.at.duration_since(at).as_micros());
+                        }
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(78 + i as u64 * 13 % 61));
+            }
+            println!(
+                "backend {kind}: {:?} us, mean {} us",
+                timings,
+                timings.iter().sum::<u128>() / timings.len() as u128
+            );
         }
     }
 

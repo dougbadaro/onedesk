@@ -148,6 +148,7 @@ fn input_loop(
                 probes.clear();
                 continue;
             }
+            probes.clicked(received);
             probes.automatic(flag, received);
             let painter = target.get_or_insert_with(super::probe::painter);
             let applied = painter.try_send(super::probe::auto_color(flag)).is_ok();
@@ -162,6 +163,11 @@ fn input_loop(
             let mut state = permission.lock().unwrap();
             if !state.allows_control() {
                 return Ok(());
+            }
+            if let Some(probes) = probes
+                && matches!(event, Event::Point { button: 1..=3, .. })
+            {
+                probes.clicked(received);
             }
             if let Some(probes) = probes
                 && id != 0

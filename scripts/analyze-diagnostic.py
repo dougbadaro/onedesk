@@ -81,7 +81,7 @@ def show_input(path, rows):
     for row in rows:
         if row["result"] == "visual" and row.get("input_to_visual_us"):
             route = {"1": "direta", "2": "relay"}.get(row.get("route"), "indefinida")
-            capture = {"1": "DXGI", "2": "GDI", "DXGI": "DXGI", "GDI": "GDI"}.get(row.get("capture_backend"), "indefinida")
+            capture = {"1": "DXGI", "2": "GDI", "DXGI": "DXGI", "GDI": "GDI", "WGC": "WGC", "3": "WGC"}.get(row.get("capture_backend"), "indefinida")
             groups[route, capture].append(int(row["input_to_visual_us"]) / 1000)
     for (route, capture), values in sorted(groups.items()):
         within = sum(v <= 20 for v in values)

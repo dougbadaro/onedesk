@@ -83,7 +83,9 @@ O Android solicita vídeo adaptativo automaticamente. O modo nativo preserva os 
 
 A partir da versão 0.5.37 nas duas pontas, o transmissor compara amostras dos quadros para identificar movimento amplo. Desde a versão 0.5.39, o transmissor exige mudanças amplas sucessivas para iniciar o modo de movimento. Mudanças localizadas em repouso mantêm a resolução original mesmo com atraso alto. Durante o movimento pode usar H.264 de baixa latência em hardware, para dimensões pares de até 1920 × 1080, ou JPEG adaptado ao tempo de confirmação. A imagem volta ao formato sem perdas após cerca de 180 ms sem movimento amplo, mais o tempo de processamento e entrega do quadro completo. O vídeo usa um fluxo QUIC ordenado. As confirmações no Windows, após o primeiro quadro, indicam entrega do quadro decodificado à janela e podem anteceder a apresentação.
 
-No Windows, a captura tenta usar o adaptador do monitor principal e recorre ao GDI se necessário. A apresentação na aba usa Direct3D com alternativa GDI. No Android, o MediaCodec envia o vídeo para uma superfície e a imagem sem perdas usa um bitmap. A qualidade é automática.
+A partir de 0.5.40, durante 550 ms após pressionar ou soltar um botão do mouse remoto, o transmissor mantém a imagem sem perdas nas sessões nativas. Cada novo clique renova a proteção. Fora desse intervalo, o ajuste de qualidade desconta até 40 ms da estimativa de RTT da rota. Esse desconto só influencia a compressão. Os relatórios continuam registrando o tempo integral.
+
+No Windows, a captura tenta Windows Graphics Capture (WGC) no monitor principal, depois DXGI e por último GDI. O Windows pode destacar o monitor com uma borda durante a captura por WGC. A apresentação na aba usa Direct3D com alternativa GDI. No Android, o MediaCodec envia o vídeo para uma superfície e a imagem sem perdas usa um bitmap. A qualidade é automática.
 
 Para uma distribuição com relay próprio, defina `ONEDESK_RELAY_URL` com a URL HTTPS de um relay Iroh confiável ao compilar ambos os aplicativos. Ele se soma aos servidores padrão. Não inclua credenciais na URL. O aplicativo não aceita servidores desconhecidos enviados em convites.
 
@@ -94,6 +96,8 @@ No Windows, atualize os dois PCs para a versão 0.5.39 ou posterior e reconecte.
 O OneDesk envia comandos pelo canal de controle e desenha um pequeno marcador no monitor principal remoto, sem simular cliques em aplicativos. Após três aquecimentos, faz 30 tentativas com intervalos variados. O cronômetro local vai da fila de controle até o envio do quadro para exibição. Cada amostra válida exige confirmação do comando, cor esperada e identificação do mesmo quadro na captura e na exibição. Três falhas consecutivas encerram o teste. A barra mostra média, mediana, p95 em milissegundos, contagem até 20 ms e total válido. Poucas amostras válidas podem distorcer o resultado.
 
 Os arquivos ficam em `%LOCALAPPDATA%\OneDesk.DougBadaro-data\diagnosticos`. O CSV principal registra o vídeo e o arquivo `.controle.csv` registra cada tentativa. O analisador exclui aquecimento e respostas sem confirmação das estatísticas de tempo. O teste mede um estímulo visual pequeno. Aplicativos reais podem levar mais tempo para processar o clique e redes com RTT alto podem impedir uma média de 20 ms.
+
+Para comparar capturas no próprio Windows, use `cargo test --release --bin onedesk compare_capture_backends -- --ignored --nocapture` com a sessão gráfica desbloqueada. O teste mostra o marcador e compara a captura local (1 = DXGI, 2 = GDI, 3 = WGC). Não inclui transporte, codificação ou apresentação no outro PC. Métodos indisponíveis são ignorados.
 
 Para investigar cliques reais manualmente com o alvo de desenvolvimento, siga estas etapas.
 

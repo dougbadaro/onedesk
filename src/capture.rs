@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 mod desktop;
+mod graphics;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDCW,
@@ -40,13 +41,19 @@ pub struct LatestCapture {
 
 impl LatestCapture {
     pub fn start() -> io::Result<Self> {
+        Self::start_with(DesktopCapture::new)
+    }
+
+    pub(crate) fn start_with(
+        create: impl FnOnce() -> io::Result<DesktopCapture> + Send + 'static,
+    ) -> io::Result<Self> {
         let shared = Arc::<(Mutex<LatestState>, Condvar)>::default();
         let output = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("onedesk-capture".to_owned())
             .spawn(move || {
                 let (state, ready) = &*output;
-                let mut capture = match DesktopCapture::new() {
+                let mut capture = match create() {
                     Ok(capture) => capture,
                     Err(error) => {
                         state.lock().unwrap().latest = Some(Err(error));
@@ -107,23 +114,49 @@ pub enum DesktopCapture {
         capture: Box<desktop::Desktop>,
         first_frame_deadline: Option<Instant>,
     },
+    Graphics(Box<graphics::Graphics>),
     Gdi(GdiCapture, Instant),
 }
 
 impl DesktopCapture {
+    #[cfg(test)]
+    pub(crate) fn for_benchmark(kind: u32) -> io::Result<Self> {
+        match kind {
+            1 => Ok(Self::Dxgi {
+                capture: Box::new(desktop::Desktop::new().map_err(io::Error::other)?),
+                first_frame_deadline: None,
+            }),
+            3 => Ok(Self::Graphics(Box::new(
+                graphics::Graphics::new().map_err(io::Error::other)?,
+            ))),
+            _ => Ok(Self::Gdi(
+                GdiCapture::new()?,
+                Instant::now() + Duration::from_secs(60),
+            )),
+        }
+    }
+
     pub fn backend(&self) -> u32 {
         match self {
             Self::Dxgi { .. } => 1,
             Self::Gdi(..) => 2,
+            Self::Graphics(..) => 3,
         }
     }
     pub fn new() -> io::Result<Self> {
+        match graphics::Graphics::new() {
+            Ok(capture) => Ok(Self::Graphics(Box::new(capture))),
+            Err(e) => Self::duplicate(e),
+        }
+    }
+
+    fn duplicate(reason: impl std::fmt::Debug) -> io::Result<Self> {
         match desktop::Desktop::new() {
             Ok(capture) => Ok(Self::Dxgi {
                 capture: Box::new(capture),
                 first_frame_deadline: Some(Instant::now() + Duration::from_secs(2)),
             }),
-            Err(e) => Self::fallback(e),
+            Err(e) => Self::fallback(format!("WGC {reason:?}, DXGI {e:?}")),
         }
     }
     pub fn frame(&mut self) -> io::Result<Option<CapturedFrame>> {
@@ -146,6 +179,13 @@ impl DesktopCapture {
                     self.frame()
                 }
             },
+            Self::Graphics(graphics) => match graphics.next() {
+                Ok(frame) => Ok(frame),
+                Err(e) => {
+                    *self = Self::duplicate(e)?;
+                    self.frame()
+                }
+            },
             Self::Gdi(capture, retry) => {
                 if Instant::now() >= *retry {
                     *retry = Instant::now() + Duration::from_secs(10);
@@ -163,7 +203,7 @@ impl DesktopCapture {
     }
 
     fn fallback(reason: impl std::fmt::Debug) -> io::Result<Self> {
-        let transition = format!("DXGI → GDI: {reason:?}");
+        let transition = format!("Captura → GDI: {reason:?}");
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let directory = PathBuf::from(local)
                 .join("OneDesk.DougBadaro-data")
@@ -298,7 +338,7 @@ impl GdiCapture {
     fn frame(&mut self) -> io::Result<CapturedFrame> {
         let now = Instant::now();
         std::thread::sleep(self.next_frame.saturating_duration_since(now));
-        self.next_frame = Instant::now() + Duration::from_micros(16_667);
+        self.next_frame = Instant::now() + Duration::from_micros(8_333);
         // GdiFlush completes the draw before the CPU reads the DIB's 32-bit pixels.
         let pixels = unsafe {
             if BitBlt(
