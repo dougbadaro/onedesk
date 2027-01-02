@@ -41,6 +41,7 @@ pub(super) fn serve(
 ) {
     let _ = run(&mut stream, permission, probes);
     probes.clear();
+    probes.reset_input();
     permission.lock().unwrap().held.release();
 }
 
@@ -165,11 +166,6 @@ fn input_loop(
                 return Ok(());
             }
             if let Some(probes) = probes
-                && matches!(event, Event::Point { button: 1..=3, .. })
-            {
-                probes.clicked(received);
-            }
-            if let Some(probes) = probes
                 && id != 0
                 && flag != 0
                 && let Event::Point {
@@ -182,7 +178,17 @@ fn input_loop(
             {
                 probes.arm(id, x, y, flag, received);
             }
-            state.held.apply(event)
+            let sent = state.held.apply(event);
+            if sent && let Some(p) = probes {
+                match event {
+                    Event::Point { button: 1..=3, .. } | Event::Release => {
+                        p.buttons(!state.held.buttons.is_empty(), received)
+                    }
+                    Event::Point { .. } if !state.held.buttons.is_empty() => p.clicked(received),
+                    _ => {}
+                }
+            }
+            sent
         };
         if id != 0 || matches!(event, Event::Pulse) {
             let elapsed = u32::try_from(received.elapsed().as_micros()).unwrap_or(u32::MAX);

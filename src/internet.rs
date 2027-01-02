@@ -27,6 +27,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(12);
 const LATENCY_TAG: &[u8; 6] = b"odlat1";
 const LATENCY_DETAILS_TAG: &[u8; 6] = b"odlat2";
 const LATENCY_REPORT_TAG: &[u8; 6] = b"odlat3";
+const COPY_TILES: &[u8] = b"odcopy1";
 const PROFILE_TAG: &[u8; 6] = b"odvid1";
 const CAPTURE_TAG: &[u8; 6] = b"odcap1";
 
@@ -375,6 +376,8 @@ impl InternetStream {
             let mut packet = PROFILE_TAG.to_vec();
             // Older senders ignore the extra capability advertisement.
             if profile == 4 {
+                #[cfg(windows)]
+                let _ = connection.send_datagram(COPY_TILES.to_vec().into());
                 let mut capability = packet.clone();
                 capability.push(if cfg!(target_os = "android") { 6 } else { 5 });
                 let _ = connection.send_datagram(capability.into());
@@ -388,8 +391,12 @@ impl InternetStream {
         let connection = self.connection.clone();
         let preference = VideoPreference::default();
         let output = preference.0.clone();
+        let copies = preference.1.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
+                if packet.as_ref() == COPY_TILES {
+                    copies.store(1, Ordering::Relaxed);
+                }
                 if let Some([profile @ 1..=7]) = packet.strip_prefix(PROFILE_TAG) {
                     let old = output.load(Ordering::Relaxed);
                     if (*profile < 4 || *profile > old) || old < 4 {
@@ -595,9 +602,12 @@ fn selected_ip_path(connection: &Connection) -> Option<bool> {
 }
 
 #[derive(Default)]
-pub struct VideoPreference(Arc<AtomicU8>);
+pub struct VideoPreference(Arc<AtomicU8>, Arc<AtomicU8>);
 
 impl VideoPreference {
+    pub fn copy_tiles(&self) -> bool {
+        self.1.load(Ordering::Relaxed) != 0
+    }
     pub fn adaptive(&self) -> bool {
         self.0.load(Ordering::Relaxed) >= 5
     }
@@ -853,11 +863,15 @@ mod tests {
                 if visits == 1 {
                     let profile = stream.watch_profile();
                     let deadline = Instant::now() + Duration::from_secs(3);
-                    while matches!(profile.get(), VideoProfile::Legacy) && Instant::now() < deadline
+                    while (matches!(profile.get(), VideoProfile::Legacy)
+                        || (cfg!(windows) && !profile.copy_tiles()))
+                        && Instant::now() < deadline
                     {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     assert!(matches!(profile.get(), VideoProfile::Native));
+                    #[cfg(windows)]
+                    assert!(profile.copy_tiles());
                     protocol::NativeEncoder::default().write(
                         &mut stream,
                         visits,

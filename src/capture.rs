@@ -40,12 +40,19 @@ pub struct LatestCapture {
 }
 
 impl LatestCapture {
-    pub fn start() -> io::Result<Self> {
-        Self::start_with(DesktopCapture::new)
+    pub fn start(stalled: impl Fn(Option<Instant>) -> bool + Send + 'static) -> io::Result<Self> {
+        Self::run(DesktopCapture::new, stalled)
     }
 
+    #[cfg(test)]
     pub(crate) fn start_with(
         create: impl FnOnce() -> io::Result<DesktopCapture> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::run(create, |_| false)
+    }
+    fn run(
+        create: impl FnOnce() -> io::Result<DesktopCapture> + Send + 'static,
+        stalled: impl Fn(Option<Instant>) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         let shared = Arc::<(Mutex<LatestState>, Condvar)>::default();
         let output = Arc::clone(&shared);
@@ -61,9 +68,22 @@ impl LatestCapture {
                         return;
                     }
                 };
+                let mut last_capture = None;
+                let mut last_attempt = None::<Instant>;
                 loop {
                     if state.lock().unwrap().stopped {
                         return;
+                    }
+                    // A WGC session may keep returning no updates without reporting an error.
+                    // Keep the working backend if neither replacement can start.
+                    if matches!(capture, DesktopCapture::Graphics(..))
+                        && stalled(last_capture)
+                        && last_attempt.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                    {
+                        last_attempt = Some(Instant::now());
+                        if let Ok(next) = DesktopCapture::duplicate("WGC: resposta excedeu 90 ms") {
+                            capture = next;
+                        }
                     }
                     let frame = match capture.frame() {
                         Ok(None) => continue,
@@ -74,6 +94,7 @@ impl LatestCapture {
                         }),
                         Err(error) => Err(error),
                     };
+                    last_capture = frame.as_ref().ok().map(|f| f.at);
                     let failed = frame.is_err();
                     state.lock().unwrap().latest = Some(frame);
                     ready.notify_one();
@@ -390,6 +411,21 @@ impl Drop for GdiCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requer Windows com área de trabalho desbloqueada"]
+    fn stalled_graphics_capture_switches_without_reconnecting() {
+        let cap = LatestCapture::run(|| DesktopCapture::for_benchmark(3), |_| true).unwrap();
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            if let Some(frame) = cap.next().unwrap() {
+                assert!(matches!(frame.backend, 1 | 2));
+                println!("WGC fallback backend {}", frame.backend);
+                break;
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requer Windows com área de trabalho desbloqueada"]

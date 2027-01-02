@@ -9,7 +9,14 @@ pub(super) const SECOND_COLOR: u32 = 0xc22f76;
 #[derive(Clone, Default)]
 pub(super) struct HostProbe {
     pending: Arc<Mutex<Option<Click>>>,
-    interaction: Arc<Mutex<Option<Instant>>>,
+    interaction: Arc<Mutex<Interaction>>,
+}
+
+#[derive(Default)]
+struct Interaction {
+    last: Option<Instant>,
+    waiting: Option<Instant>,
+    held: bool,
 }
 
 struct Click {
@@ -34,13 +41,47 @@ pub(super) fn auto_color(flag: u8) -> u32 {
 
 impl HostProbe {
     pub(super) fn clicked(&self, at: Instant) {
-        *self.interaction.lock().unwrap() = Some(at);
+        let mut state = self.interaction.lock().unwrap();
+        state.last = Some(at);
+        if state.held {
+            state.waiting.get_or_insert(at);
+        }
+    }
+    pub(super) fn buttons(&self, held: bool, at: Instant) {
+        let mut state = self.interaction.lock().unwrap();
+        state.last = Some(at);
+        state.held = held;
+        state.waiting = None;
+    }
+    pub(super) fn dragging(&self) -> bool {
+        self.interaction.lock().unwrap().held
+    }
+    pub(super) fn reset_input(&self) {
+        *self.interaction.lock().unwrap() = Interaction::default();
+    }
+    pub(super) fn capture_stalled(&self, at: Instant) -> bool {
+        const LIMIT: Duration = Duration::from_millis(90);
+        let waiting = self.interaction.lock().unwrap().waiting;
+        waiting.is_some_and(|t| at.saturating_duration_since(t) >= LIMIT)
+            || self
+                .pending
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|p| at.saturating_duration_since(p.received) >= LIMIT)
+    }
+    pub(super) fn frame_received(&self, at: Instant) {
+        let mut state = self.interaction.lock().unwrap();
+        if state.waiting.is_some_and(|t| at >= t) {
+            state.waiting = None;
+        }
     }
     pub(super) fn preserve_detail(&self, at: Instant) -> bool {
-        self.interaction
-            .lock()
-            .unwrap()
-            .is_some_and(|click| at.saturating_duration_since(click) < Duration::from_millis(550))
+        let state = self.interaction.lock().unwrap();
+        state.held
+            || state.last.is_some_and(|click| {
+                at.saturating_duration_since(click) < Duration::from_millis(550)
+            })
     }
     pub(super) fn automatic(&self, flag: u8, received: Instant) {
         *self.pending.lock().unwrap() = Some(Click {
@@ -78,6 +119,7 @@ impl HostProbe {
         backend: u32,
         at: Instant,
     ) -> Option<CaptureProbe> {
+        self.frame_received(at);
         let mut pending = self.pending.lock().unwrap();
         let click = pending.as_ref()?;
         let elapsed = at.checked_duration_since(click.received)?;
@@ -250,6 +292,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn drag_protection_follows_button_state_and_stalled_capture_requires_input() {
+        let p = HostProbe::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!(!p.capture_stalled(at(5000)));
+        p.buttons(true, t);
+        assert!(!p.capture_stalled(at(200)));
+        p.clicked(t);
+        assert!(!p.capture_stalled(at(89)));
+        assert!(p.capture_stalled(at(90)));
+        p.frame_received(at(95));
+        assert!(!p.capture_stalled(at(500)));
+        assert!(p.preserve_detail(at(5000)));
+        p.buttons(false, at(5100));
+        assert!(p.preserve_detail(at(5500)));
+        assert!(!p.preserve_detail(at(5650)));
+        p.buttons(true, at(6000));
+        p.reset_input();
+        assert!(!p.preserve_detail(at(6100)));
+        p.automatic(AUTO, at(6200));
+        p.frame_received(at(6230));
+        assert!(p.capture_stalled(at(6300)));
+        p.clear();
+        assert!(!p.capture_stalled(at(6310)));
     }
 
     #[test]

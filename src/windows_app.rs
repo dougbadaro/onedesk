@@ -309,7 +309,8 @@ fn host(addr: SocketAddr, certificate: &Path) -> Result<()> {
         |_, _| {},
         VideoPreference::default(),
         video_feedback::synchronous,
-        |_, _, _, _| false,
+        None,
+        |_, _, _, _| (false, false),
     ))
 }
 
@@ -336,6 +337,7 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
             }
             pipeline.feedback(event)
         },
+        probes.clone(),
         |frame, sequence, backend, captured| {
             if let Some(probe) = probes
                 .as_ref()
@@ -343,7 +345,9 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
             {
                 send_probe(probe);
             }
-            probes.as_ref().is_some_and(|p| p.preserve_detail(captured))
+            probes.as_ref().map_or((false, false), |p| {
+                (p.preserve_detail(captured), p.dragging())
+            })
         },
     )
 }
@@ -372,9 +376,17 @@ fn share_session<W: Write>(
     mut latency: impl FnMut(u32, FrameLatency),
     profile: VideoPreference,
     mut feedback: impl FnMut(&mut W, Feedback) -> io::Result<Option<Acknowledged>>,
-    mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant) -> bool,
+    signals: Option<probe::HostProbe>,
+    mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant) -> (bool, bool),
 ) -> ShareEnd {
-    let capture = match LatestCapture::start() {
+    let capture = match LatestCapture::start(move |last| {
+        signals.as_ref().is_some_and(|p| {
+            if let Some(at) = last {
+                p.frame_received(at);
+            }
+            p.capture_stalled(Instant::now())
+        })
+    }) {
         Ok(capture) => capture,
         Err(error) => {
             return ShareEnd::Capture(report_capture_failure(&mut stream, error, &mut feedback));
@@ -439,8 +451,10 @@ fn share_session<W: Write>(
                     && matches!(selected, protocol::VideoProfile::Native)
                     && protocol::NativeEncoder::supports(frame.width, frame.height)
                 {
-                    let interacting = observe_capture(&frame, sequence, backend, captured);
+                    let (interacting, dragging) =
+                        observe_capture(&frame, sequence, backend, captured);
                     native.set_lossless_only(interacting || !profile.adaptive());
+                    native.set_copy_tiles(dragging && profile.copy_tiles());
                     native.set_hardware(profile.hardware());
                     native.write(
                         &mut stream,
