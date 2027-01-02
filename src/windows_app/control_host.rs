@@ -96,6 +96,7 @@ fn input_loop(
     mut clipboard: Option<Clipboard>,
     upload: bool,
 ) -> io::Result<()> {
+    let mut target = None;
     loop {
         let mut packet = [0; PACKET];
         stream.read_packet(&mut packet, Duration::from_secs(3))?;
@@ -133,6 +134,29 @@ fn input_loop(
             .ok_or_else(|| io::Error::other("Evento de controle inválido."))?;
         if !text && matches!(event, Event::Text(_)) {
             return Err(io::Error::other("Sessão sem suporte a texto."));
+        }
+        // Probe-aware older hosts strip this spare byte and simply echo a normal heartbeat.
+        if matches!(event, Event::Pulse)
+            && let Some(probes) = probes
+            && flag >= super::probe::STOP
+        {
+            if !permission.lock().unwrap().allows_control() {
+                return Ok(());
+            }
+            if flag == super::probe::STOP {
+                target = None;
+                probes.clear();
+                continue;
+            }
+            probes.automatic(flag, received);
+            let painter = target.get_or_insert_with(super::probe::painter);
+            let applied = painter.try_send(super::probe::auto_color(flag)).is_ok();
+            stream.write_packet(&reply(
+                super::probe::auto_id(flag),
+                received.elapsed().as_micros() as u32,
+                applied,
+            ))?;
+            continue;
         }
         let applied = {
             let mut state = permission.lock().unwrap();

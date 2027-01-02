@@ -36,6 +36,7 @@ enum Action {
     Rename { id: String, name: String },
     Favorite { id: String },
     Remove { id: String },
+    Measure,
     Control,
     Scale,
     EndSession,
@@ -218,6 +219,7 @@ impl Dashboard {
             "caption": *self.session_caption.borrow(),
             "address": self.session_address.text(),
             "enlarged": self.session_zoom.get(),
+            "testStatus": self.test_status.borrow().as_str(),
             "controlActive": self.session_control_state.get(),
             "status": self.status.text(),
             "sharing": self.share_state.text(),
@@ -279,6 +281,9 @@ impl Dashboard {
                 if let Some((index, _)) = self.web_device(&id) {
                     self.forget_device_at(index);
                 }
+            }
+            Action::Measure if self.session_page.get() && self.session_control_state.get() => {
+                self.notify_viewer(crate::windows_app::TEST_LATENCY, 0);
             }
             Action::Control if self.session_page.get() => {
                 self.button_event(self.session_control.handle)

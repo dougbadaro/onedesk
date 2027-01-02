@@ -164,6 +164,7 @@ struct Dashboard {
     stop_viewing: nwg::Button,
     session_zoom: Cell<bool>,
     session_caption: RefCell<String>,
+    test_status: RefCell<String>,
     session_control_state: Cell<bool>,
     session_endpoint: Cell<Option<iroh::EndpointId>>,
     session_page: Rc<Cell<bool>>,
@@ -449,6 +450,7 @@ impl Dashboard {
             stop_viewing,
             session_zoom: Cell::new(false),
             session_caption: RefCell::new(String::new()),
+            test_status: RefCell::default(),
             session_control_state: Cell::new(false),
             session_endpoint: Cell::new(None),
             session_page,
@@ -860,6 +862,7 @@ impl Dashboard {
         self.session_address.set_text(&address);
         self.session_endpoint.set(device_endpoint(&invitation));
         self.session_zoom.set(false);
+        self.test_status.borrow_mut().clear();
         self.session_control_state.set(false);
         self.viewer_connected.set(false);
         self.session_scale.set_text("Ajustar tela à janela");
@@ -998,6 +1001,7 @@ impl Dashboard {
                         self.status.set_text(&error);
                     }
                 }
+                EngineEvent::TestStatus(status) => *self.test_status.borrow_mut() = status,
                 EngineEvent::ViewControl(active) => self.session_control_state.set(active),
                 EngineEvent::Connected | EngineEvent::Closed => {}
             }
@@ -1433,6 +1437,7 @@ enum EngineEvent {
     ControlActive,
     ControlEnded,
     Connected,
+    TestStatus(String),
     ViewControl(bool),
     Remember(Option<Device>),
     Error(String),
@@ -1549,6 +1554,9 @@ fn read_engine(
                 "Controle remoto ativo." => EngineEvent::ControlActive,
                 "Controle remoto encerrado." => EngineEvent::ControlEnded,
                 "Tela conectada." => EngineEvent::Connected,
+                _ if line.starts_with("Teste visual: ") => {
+                    EngineEvent::TestStatus(line.trim_start_matches("Teste visual: ").to_owned())
+                }
                 _ if line.starts_with("Estado da aba: OneDesk · ") => EngineEvent::ViewControl(
                     line.starts_with("Estado da aba: OneDesk · Controle ativo"),
                 ),

@@ -8,6 +8,7 @@ const SETTLE: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
 pub struct AdaptiveEncoder {
+    candidate: Option<Instant>,
     lossless: NativeEncoder,
     preview: Option<(u32, u32, Vec<u8>, Instant)>,
     delay_us: u64,
@@ -40,6 +41,7 @@ impl AdaptiveEncoder {
 
     pub fn reset(&mut self) {
         self.preview = None;
+        self.candidate = None;
         self.lossless.reset();
     }
 
@@ -71,7 +73,13 @@ impl AdaptiveEncoder {
         if !self.lossless_only
             && let Some(previous) = old.filter(|p| p.len() == pixels.len())
         {
-            let motion = widespread(previous, &pixels, self.delay_us);
+            let broad = widespread(previous, &pixels, width, height);
+            let motion = broad
+                && (self.preview.is_some()
+                    || self
+                        .candidate
+                        .is_some_and(|t| start.duration_since(t) < Duration::from_millis(120)));
+            self.candidate = broad.then_some(start);
             let last_motion = if motion {
                 start
             } else {
@@ -104,6 +112,8 @@ impl AdaptiveEncoder {
                 self.preview = Some((width, height, pixels, last_motion));
                 return Ok(Some(check + prep));
             }
+        } else {
+            self.candidate = None;
         }
         #[cfg(windows)]
         self.avc.restart();
@@ -116,18 +126,23 @@ impl AdaptiveEncoder {
 }
 
 // Sparse sampling only chooses the codec. Native compression still compares all tiles.
-fn widespread(a: &[u8], b: &[u8], delay: u64) -> bool {
-    if a.len() < 256 * 1024 {
+fn widespread(a: &[u8], b: &[u8], width: u32, height: u32) -> bool {
+    if a.len() < 256 * 1024 || width as u64 * height as u64 != (a.len() / 4) as u64 {
         return false;
     }
-    let limit = if delay > 40_000 { 32 } else { 128 };
+    // A uniform grid avoids aliasing with the row stride on common resolutions.
+    let (w, h) = (width as usize, height as usize);
     let mut changed = 0;
-    let step = (a.len() / 4 / 1024).max(1) * 4;
-    for i in (0..a.len()).step_by(step).take(1024) {
-        if a[i..i + 4] != b[i..i + 4] {
-            changed += 1;
-            if changed >= limit {
-                return true;
+    for row in 0..32 {
+        let y = (2 * row + 1) * h / 64;
+        for col in 0..32 {
+            let x = (2 * col + 1) * w / 64;
+            let i = (y * w + x) * 4;
+            if a[i..i + 3] != b[i..i + 3] {
+                changed += 1;
+                if changed >= 128 {
+                    return true;
+                }
             }
         }
     }
@@ -156,11 +171,45 @@ mod tests {
     }
 
     #[test]
+    fn repeated_local_clicks_stay_native_on_slow_links() {
+        for (w, h) in [(1366, 768), (1920, 1080)] {
+            let mut enc = AdaptiveEncoder::default();
+            enc.feedback(Duration::from_millis(97));
+            let mut dec = NativeDecoder::default();
+            let mut pixels = vec![0; w * h * 4];
+            for seq in 1..=5 {
+                if seq > 1 {
+                    for y in 100..320 {
+                        pixels[(y * w + 100) * 4..(y * w + 480) * 4].fill(seq as u8);
+                    }
+                }
+                let mut packet = vec![];
+                enc.write(&mut packet, seq, w as u32, h as u32, pixels.clone())
+                    .unwrap()
+                    .unwrap();
+                let result = read_viewer_frame(&mut packet.as_slice(), &mut dec)
+                    .unwrap()
+                    .unwrap();
+                assert!(result.native_tiles.is_some());
+                assert!(enc.candidate.is_none());
+                assert_eq!(
+                    result.frame.pixels[110 * w + 110],
+                    if seq == 1 { 0 } else { seq * 0x010101 }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn motion_then_idle_restores_exact_reference() {
         let mut enc = AdaptiveEncoder::default();
         let mut dec = NativeDecoder::default();
         let mut packet = Vec::new();
-        for (seq, value) in [(1, 0), (2, 128)] {
+        for (seq, value) in [(1, 0), (2, 64), (3, 128)] {
+            if seq == 3 {
+                assert!(enc.candidate.is_some());
+                enc.candidate = Some(Instant::now());
+            }
             packet.clear();
             enc.write(&mut packet, seq, 800, 600, vec![value; 800 * 600 * 4])
                 .unwrap()
@@ -168,14 +217,14 @@ mod tests {
             let result = read_viewer_frame(&mut packet.as_slice(), &mut dec)
                 .unwrap()
                 .unwrap();
-            assert_eq!(result.native_full, seq == 1);
+            assert_eq!(result.native_tiles.is_some(), seq < 3);
             assert_eq!(result.frame.desktop, (800, 600));
         }
         assert!(enc.refresh().is_none());
         enc.preview.as_mut().unwrap().3 -= SETTLE;
         let (w, h, mut pixels) = enc.refresh().unwrap();
         packet.clear();
-        enc.write(&mut packet, 3, w, h, pixels.clone())
+        enc.write(&mut packet, 4, w, h, pixels.clone())
             .unwrap()
             .unwrap();
         let result = read_viewer_frame(&mut packet.as_slice(), &mut dec)
@@ -185,7 +234,7 @@ mod tests {
         assert_eq!(result.frame.pixels[0], 0x808080);
         pixels[0] = 0;
         packet.clear();
-        enc.write(&mut packet, 4, w, h, pixels).unwrap().unwrap();
+        enc.write(&mut packet, 5, w, h, pixels).unwrap().unwrap();
         let result = read_viewer_frame(&mut packet.as_slice(), &mut dec)
             .unwrap()
             .unwrap();

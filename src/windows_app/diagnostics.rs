@@ -7,7 +7,74 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use onedesk::internet::LatencyReading;
 use onedesk::protocol::ReceivedFrame;
 
+const WARMUP: usize = 3;
+const COUNT: usize = 30;
+
+#[derive(Default)]
+pub(super) struct Benchmark {
+    completed: usize,
+    failures: usize,
+    values: Vec<u128>,
+    last: Option<Instant>,
+}
+impl Benchmark {
+    pub(super) fn done(&self) -> bool {
+        self.completed >= WARMUP + COUNT || self.failures >= 3
+    }
+    pub(super) fn ready(&self) -> bool {
+        !self.done()
+            && self.last.is_none_or(|t| {
+                t.elapsed() >= Duration::from_millis(220 + (self.completed as u64 * 37) % 73)
+            })
+    }
+    pub(super) fn kind(&self) -> &'static str {
+        if self.completed < WARMUP {
+            "warmup"
+        } else {
+            "auto"
+        }
+    }
+    fn record(&mut self, s: &ControlSample) {
+        self.completed += 1;
+        self.last = Some(Instant::now());
+        if let Some((_, us)) = s.visual
+            && s.result == "visual"
+        {
+            self.failures = 0;
+            if s.kind == "auto" {
+                self.values.push(us);
+            }
+        } else {
+            self.failures += 1;
+        }
+    }
+    pub(super) fn progress(&self) -> String {
+        if self.completed < WARMUP {
+            format!("Aquecendo {}/{WARMUP}", self.completed)
+        } else {
+            format!("Medindo {}/{COUNT}", self.completed - WARMUP)
+        }
+    }
+    pub(super) fn summary(&self) -> String {
+        let mut values = self.values.clone();
+        values.sort_unstable();
+        let n = values.len();
+        if n == 0 {
+            return "Sem amostras válidas. Confira as versões, a conexão e a tela remota.".into();
+        }
+        let ms = |us: u128| us as f64 / 1000.;
+        let median = (ms(values[(n - 1) / 2]) + ms(values[n / 2])) / 2.;
+        let ok = values.iter().filter(|v| **v <= 20000).count();
+        format!(
+            "Média {:.1} ms · p50 {median:.1} · p95 {:.1} · {ok}/{n} até 20 ms · {n}/{COUNT} válidas",
+            ms(values.iter().sum()) / n as f64,
+            ms(values[(95 * n).div_ceil(100) - 1])
+        )
+    }
+}
+
 pub(super) struct Report {
+    pub(super) benchmark: Option<Benchmark>,
     destination: BufWriter<File>,
     control_path: Option<PathBuf>,
     control_log: Option<BufWriter<File>>,
@@ -76,6 +143,7 @@ impl Report {
         destination.flush()?;
         let started = Instant::now();
         Ok(Self {
+            benchmark: None,
             destination,
             control_path: None,
             control_log: None,
@@ -167,6 +235,9 @@ impl Report {
     }
 
     pub(super) fn control(&mut self, sample: ControlSample) -> io::Result<()> {
+        if let Some(test) = &mut self.benchmark {
+            test.record(&sample);
+        }
         let ControlSample {
             id,
             route,
@@ -223,6 +294,49 @@ impl Report {
 mod tests {
     use super::*;
     use onedesk::{internet::LatencyWindow, protocol::Frame};
+
+    #[test]
+    fn benchmark_excludes_warmups_and_missing_confirmations() {
+        let mut b = Benchmark::default();
+        let mut s = ControlSample {
+            id: 1,
+            route: 1,
+            kind: "warmup",
+            result: "visual",
+            ack_us: None,
+            host_us: None,
+            visual: Some((1, 999999)),
+            viewer_queue_us: None,
+            host_capture_us: None,
+            capture_to_view_us: None,
+            network_uncertainty_us: None,
+            capture_backend: None,
+        };
+        for _ in 0..WARMUP {
+            b.record(&s);
+        }
+        assert_eq!(b.kind(), "auto");
+        s.kind = b.kind();
+        s.result = "unconfirmed";
+        b.record(&s);
+        s.result = "visual";
+        for n in 1..30 {
+            s.visual = Some((1, n * 1000));
+            b.record(&s);
+        }
+        assert!(b.done());
+        assert_eq!(
+            b.summary(),
+            "Média 15.0 ms · p50 15.0 · p95 28.0 · 20/29 até 20 ms · 29/30 válidas"
+        );
+        let mut b = Benchmark::default();
+        s.result = "ack_timeout";
+        for _ in 0..3 {
+            b.record(&s);
+        }
+        assert!(b.done());
+        assert!(b.summary().starts_with("Sem amostras"));
+    }
 
     #[test]
     fn control_csv_keeps_input_and_visual_timings_separate() {

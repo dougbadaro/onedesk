@@ -25,6 +25,7 @@ mod video_feedback;
 mod viewer_window;
 use video_feedback::{Acknowledged, Feedback, SentFrame};
 
+pub(crate) const TEST_LATENCY: u32 = RESIZE_REMOTE_IMAGE + 1;
 pub(crate) const RESIZE_REMOTE_IMAGE: u32 =
     windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x45;
 
@@ -613,6 +614,7 @@ fn display(
     let mut last_profile = Instant::now();
     let internal_diagnostics = std::env::var_os("ONEDESK_INTERNAL_DIAGNOSTICS").is_some();
     let mut report: Option<diagnostics::Report> = None;
+    let mut test_status = String::new();
     let mut report_label = "";
     let mut previous_caption = None;
     let mut route = 0;
@@ -653,23 +655,56 @@ fn display(
         {
             report_label = " · Falha ao abrir a pasta";
         }
-        let toggle = internal_diagnostics && window.pressed(Key::F8);
+        let requested = window.test_requested();
+        let automatic = report.as_ref().is_some_and(|r| r.benchmark.is_some());
+        let enabled = control.as_ref().is_some_and(|c| c.active());
+        let toggle = (requested && (enabled || automatic))
+            || (internal_diagnostics && window.pressed(Key::F8));
+        let complete = report
+            .as_ref()
+            .and_then(|r| r.benchmark.as_ref())
+            .is_some_and(|t| t.done() || !enabled);
         if report
             .as_ref()
-            .is_some_and(|active| active.expired() || toggle)
+            .is_some_and(|active| active.expired() || toggle || complete)
         {
             let mut finished = report.take().unwrap();
             if let Some(control) = &mut control {
                 let _ = control.write_ready(&mut finished, route, true);
             }
+            if let Some(test) = &finished.benchmark {
+                if let Some(c) = &control {
+                    c.stop_benchmark();
+                }
+                test_status = if toggle {
+                    "Teste cancelado".into()
+                } else if !enabled {
+                    "Controle interrompido".into()
+                } else {
+                    test.summary()
+                };
+            }
             report_label = finish_report(finished);
+            if automatic {
+                if report_label.contains("Falha") {
+                    test_status.push_str(report_label);
+                }
+                println!("Teste visual: {test_status}");
+            }
         } else if toggle {
             match diagnostics::Report::start() {
-                Ok(active) => {
+                Ok(mut active) => {
+                    if requested {
+                        active.benchmark = Some(diagnostics::Benchmark::default());
+                        test_status.clear();
+                    }
                     report = Some(active);
                     report_label = " · Gravando";
                 }
-                Err(_) => report_label = " · Falha ao criar CSV",
+                Err(_) => {
+                    report_label = " · Falha ao criar CSV";
+                    println!("Teste visual: Falha ao criar CSV");
+                }
             }
         }
         if let Some(active) = &mut report
@@ -680,6 +715,22 @@ fn display(
         {
             report = None;
             report_label = " · Falha ao gravar CSV";
+        }
+        if let Some(test) = report.as_ref().and_then(|r| r.benchmark.as_ref()) {
+            let progress = test.progress();
+            if progress != test_status {
+                test_status = progress;
+                println!("Teste visual: {test_status}");
+            }
+        } else if report.is_none()
+            && report_label == " · Falha ao gravar CSV"
+            && !test_status.is_empty()
+        {
+            if let Some(c) = &control {
+                c.stop_benchmark();
+            }
+            test_status.clear();
+            println!("Teste visual: Falha ao registrar teste");
         }
         let caption = control
             .as_ref()

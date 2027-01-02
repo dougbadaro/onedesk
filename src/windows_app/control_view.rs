@@ -43,6 +43,7 @@ pub(super) struct Viewer {
     hook: Hook,
     session: Option<Session>,
     label: &'static str,
+    automatic_flag: u8,
     next: u32,
     probes: VecDeque<Probe>,
 }
@@ -121,6 +122,7 @@ impl Viewer {
             session: None,
             label: "F6 Ativar controle",
             next: 0,
+            automatic_flag: super::probe::AUTO,
             probes: VecDeque::new(),
         };
         viewer.toggle();
@@ -201,7 +203,7 @@ impl Viewer {
                         session,
                         &mut capture.events,
                         frame,
-                        report.is_some(),
+                        report.as_ref().is_some_and(|r| r.benchmark.is_none()),
                         &mut self.next,
                         &mut self.probes,
                     )
@@ -227,8 +229,43 @@ impl Viewer {
         }
         if let Some(report) = report.as_mut() {
             self.write_ready(report, route, false)?;
+            if let Some(test) = &report.benchmark
+                && test.ready()
+                && self.active()
+                && self.probes.is_empty()
+                && let Some(session) = &self.session
+            {
+                let flag = self.automatic_flag;
+                self.automatic_flag = flag.wrapping_add(1).max(super::probe::AUTO);
+                let id = super::probe::auto_id(flag);
+                let at = Instant::now();
+                session
+                    .input
+                    .try_send((id, Event::Pulse, flag))
+                    .map_err(|_| io::Error::other("Fila indisponível"))?;
+                self.probes.push_back(Probe {
+                    id,
+                    at,
+                    kind: test.kind(),
+                    x: super::probe::CENTER,
+                    y: super::probe::CENTER,
+                    color: Some(super::probe::auto_color(flag)),
+                    reply: None,
+                    visible: None,
+                    sent: None,
+                    capture: None,
+                });
+            }
         }
         Ok(())
+    }
+
+    pub(super) fn stop_benchmark(&self) {
+        if let Some(session) = &self.session {
+            let _ = session
+                .input
+                .try_send((0, Event::Pulse, super::probe::STOP));
+        }
     }
 
     pub(super) fn capture_probe(&mut self, sample: CaptureProbe) {
@@ -245,7 +282,11 @@ impl Viewer {
         for probe in &mut self.probes {
             if let Some(color) = probe.color
                 && probe.visible.is_none()
-                && marker(frame, probe.x, probe.y) == Some(opposite(color))
+                && (if matches!(probe.kind, "auto" | "warmup") {
+                    super::probe::automatic_marker(frame, probe.id as u8)
+                } else {
+                    marker(frame, probe.x, probe.y) == Some(opposite(color))
+                })
             {
                 probe.visible = Some((frame.sequence, Instant::now()));
             }
@@ -297,6 +338,14 @@ impl Viewer {
                     }
                     _ => (None, None),
                 };
+            let status = if matches!(probe.kind, "auto" | "warmup")
+                && status == "visual"
+                && (captured.is_none() || probe.reply.is_none())
+            {
+                "unconfirmed"
+            } else {
+                status
+            };
             report.control(ControlSample {
                 id: probe.id,
                 route,
@@ -469,7 +518,8 @@ fn connect(
                     event
                 };
                 if state.load(Ordering::Acquire) == ENABLED {
-                    let mut packet = event.encode(grant, id);
+                    let mut packet =
+                        event.encode(grant, if matches!(event, Event::Pulse) { 0 } else { id });
                     if details {
                         packet[super::control_wire::PACKET - 1] = flag;
                     }

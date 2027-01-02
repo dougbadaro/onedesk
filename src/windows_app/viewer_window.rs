@@ -57,6 +57,15 @@ impl ViewerWindow {
         unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
     }
 
+    pub(super) fn test_requested(&self) -> bool {
+        if let Self::Embedded(w) = self {
+            let keys = w.keys.get();
+            w.keys.set(keys & !16);
+            return keys & 16 != 0;
+        }
+        false
+    }
+
     pub(super) fn pressed(&self, key: Key) -> bool {
         match self {
             Self::Standalone(window) => window.is_key_pressed(key, KeyRepeat::No),
@@ -170,6 +179,10 @@ impl Embedded {
                             true,
                             scaling.get(),
                         );
+                        Some(0)
+                    }
+                    super::TEST_LATENCY => {
+                        pressed.set(pressed.get() | 16);
                         Some(0)
                     }
                     super::RESIZE_REMOTE_IMAGE => {

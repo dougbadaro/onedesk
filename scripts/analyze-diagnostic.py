@@ -76,26 +76,27 @@ def show_input(path, rows):
     print(f"\n{path.name} | {len(rows)} eventos de controle")
     print(f"Eventos: {dict(Counter(row['event'] for row in rows))}")
     print(f"Resultados: {dict(Counter(row['result'] for row in rows))}")
+    rows = [row for row in rows if row["event"] != "warmup"]
     groups = defaultdict(list)
     for row in rows:
         if row["result"] == "visual" and row.get("input_to_visual_us"):
             route = {"1": "direta", "2": "relay"}.get(row.get("route"), "indefinida")
-            capture = {"1": "DXGI", "2": "GDI"}.get(row.get("capture_backend"), "indefinida")
+            capture = {"1": "DXGI", "2": "GDI", "DXGI": "DXGI", "GDI": "GDI"}.get(row.get("capture_backend"), "indefinida")
             groups[route, capture].append(int(row["input_to_visual_us"]) / 1000)
     for (route, capture), values in sorted(groups.items()):
         within = sum(v <= 20 for v in values)
-        print(f"Clique até envio à janela ({route}, {capture}) | média {mean(values):.2f} ms, "
+        print(f"Comando até envio à janela ({route}, {capture}) | média {mean(values):.2f} ms, "
               f"p95 {p95(values):.2f} ms, até 20 ms em {within}/{len(values)} amostras. "
               "Não inclui a espera pelo monitor.")
     for label, key in [
         ("Entrada até confirmação", "input_ack_us"),
         ("Processamento no transmissor", "host_apply_us"),
-        ("Clique até envio do quadro para exibição", "input_to_visual_us"),
+        ("Comando até envio do quadro para exibição", "input_to_visual_us"),
         ("Fila de entrada no visualizador", "viewer_queue_us"),
         ("Entrada recebida até captura no PC remoto", "host_capture_us"),
         ("Captura até envio à janela (estimativa)", "capture_to_view_estimate_us"),
     ]:
-        values = [int(row[key]) / 1000 for row in rows if row.get(key) and row["result"] != "rejected"]
+        values = [int(row[key]) / 1000 for row in rows if row.get(key) and row["result"] in ("applied", "visual")]
         if values:
             print(f"{label}: média {mean(values):.2f} ms, p50 {median(values):.2f} ms, "
                   f"p95 {p95(values):.2f} ms, máximo {max(values):.2f} ms ({len(values)} amostras)")
