@@ -26,6 +26,7 @@ pub struct Captured {
     pub frame: CapturedFrame,
     pub at: Instant,
     pub backend: u32,
+    pub capture_time: Duration,
 }
 
 #[derive(Default)]
@@ -40,19 +41,21 @@ pub struct LatestCapture {
 }
 
 impl LatestCapture {
-    pub fn start(stalled: impl Fn(Option<Instant>) -> bool + Send + 'static) -> io::Result<Self> {
-        Self::run(DesktopCapture::new, stalled)
+    pub fn start(
+        choose: impl Fn(Option<Instant>, u32) -> Option<u32> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::run(DesktopCapture::new, choose)
     }
 
     #[cfg(test)]
     pub(crate) fn start_with(
         create: impl FnOnce() -> io::Result<DesktopCapture> + Send + 'static,
     ) -> io::Result<Self> {
-        Self::run(create, |_| false)
+        Self::run(create, |_, _| None)
     }
     fn run(
         create: impl FnOnce() -> io::Result<DesktopCapture> + Send + 'static,
-        stalled: impl Fn(Option<Instant>) -> bool + Send + 'static,
+        choose: impl Fn(Option<Instant>, u32) -> Option<u32> + Send + 'static,
     ) -> io::Result<Self> {
         let shared = Arc::<(Mutex<LatestState>, Condvar)>::default();
         let output = Arc::clone(&shared);
@@ -76,21 +79,28 @@ impl LatestCapture {
                     }
                     // A WGC session may keep returning no updates without reporting an error.
                     // Keep the working backend if neither replacement can start.
-                    if matches!(capture, DesktopCapture::Graphics(..))
-                        && stalled(last_capture)
-                        && last_attempt.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                    if last_attempt.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                        && let Some(kind) = choose(last_capture, capture.backend())
                     {
                         last_attempt = Some(Instant::now());
-                        if let Ok(next) = DesktopCapture::duplicate("WGC: resposta excedeu 90 ms") {
+                        let next = if kind == 0 {
+                            DesktopCapture::duplicate("WGC: timeout")
+                        } else {
+                            DesktopCapture::for_backend(kind)
+                        };
+                        if let Ok(next) = next {
+                            last_capture = None;
                             capture = next;
                         }
                     }
+                    let capture_start = Instant::now();
                     let frame = match capture.frame() {
                         Ok(None) => continue,
                         Ok(Some(frame)) => Ok(Captured {
                             frame,
                             at: Instant::now(),
                             backend: capture.backend(),
+                            capture_time: capture_start.elapsed(),
                         }),
                         Err(error) => Err(error),
                     };
@@ -140,12 +150,11 @@ pub enum DesktopCapture {
 }
 
 impl DesktopCapture {
-    #[cfg(test)]
-    pub(crate) fn for_benchmark(kind: u32) -> io::Result<Self> {
+    pub(crate) fn for_backend(kind: u32) -> io::Result<Self> {
         match kind {
             1 => Ok(Self::Dxgi {
                 capture: Box::new(desktop::Desktop::new().map_err(io::Error::other)?),
-                first_frame_deadline: None,
+                first_frame_deadline: Some(Instant::now() + Duration::from_secs(2)),
             }),
             3 => Ok(Self::Graphics(Box::new(
                 graphics::Graphics::new().map_err(io::Error::other)?,
@@ -415,7 +424,11 @@ mod tests {
     #[test]
     #[ignore = "requer Windows com área de trabalho desbloqueada"]
     fn stalled_graphics_capture_switches_without_reconnecting() {
-        let cap = LatestCapture::run(|| DesktopCapture::for_benchmark(3), |_| true).unwrap();
+        let cap = LatestCapture::run(
+            || DesktopCapture::for_backend(3),
+            |_, kind| (kind == 3).then_some(0),
+        )
+        .unwrap();
         let start = Instant::now();
         loop {
             assert!(start.elapsed() < Duration::from_secs(5));

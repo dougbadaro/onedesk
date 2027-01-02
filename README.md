@@ -97,6 +97,10 @@ O OneDesk envia comandos pelo canal de controle e desenha um pequeno marcador no
 
 Os arquivos ficam em `%LOCALAPPDATA%\OneDesk.DougBadaro-data\diagnosticos`. O CSV principal registra o vídeo e o arquivo `.controle.csv` registra cada tentativa. O analisador exclui aquecimento e respostas sem confirmação das estatísticas de tempo. O teste mede um estímulo visual pequeno. Aplicativos reais podem levar mais tempo para processar o clique e redes com RTT alto podem impedir uma média de 20 ms.
 
+Com o OneDesk 0.5.42 nos dois PCs Windows, o diagnóstico também solicita o arquivo `.pipeline.csv`. Passe os três arquivos juntos a `python scripts/analyze-diagnostic.py`. A sequência permite relacionar os quadros. Os dados adicionais chegam por datagramas e podem ter lacunas. A aquisição inclui espera por atualização da tela, e o tempo de escrita inclui trabalho local. Evite somar esses valores ao RTT para estimar o atraso. Use o tempo de entrada até a resposta visual no arquivo de controle.
+
+O teste automático pode trocar o método de captura durante a sessão se várias medições após o desenho do marcador forem lentas. Execute outra rodada na mesma sessão para medir o método escolhido. O diagnóstico desliga a antecipação visual do arraste. A imagem confirmada continua vindo do transmissor. Durante o arraste, o modo nativo reutiliza blocos idênticos de até 64 × 64 pixels e subdivide regiões mistas em blocos de 16 × 16. A GPU do visualizador pode atualizar só a região alterada se o quadro anterior estiver disponível.
+
 Para comparar capturas no próprio Windows, use `cargo test --release --bin onedesk compare_capture_backends -- --ignored --nocapture` com a sessão gráfica desbloqueada. O teste mostra o marcador e compara a captura local (1 = DXGI, 2 = GDI, 3 = WGC). Não inclui transporte, codificação ou apresentação no outro PC. Métodos indisponíveis são ignorados.
 
 Para investigar cliques reais manualmente com o alvo de desenvolvimento, siga estas etapas.

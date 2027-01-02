@@ -20,6 +20,7 @@ mod control_view;
 use onedesk::control_wire;
 mod control_clipboard;
 mod diagnostics;
+mod lanes;
 mod probe;
 mod video_feedback;
 mod viewer_window;
@@ -249,6 +250,7 @@ fn view_online(saved_route: bool, parent: Option<usize>) -> Result<()> {
     let close = stream.closer();
     let network = ViewerNetwork {
         latency: stream.watch_latency(),
+        trace: Box::new(stream.request_trace()),
         profile: Arc::new(stream.profile_sender()),
         route: Box::new(stream.route_reader()),
         control: saved_route.then(|| Arc::new(stream.control_channel(true)) as control_view::Open),
@@ -323,7 +325,10 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
     let latency = stream.latency_sender();
     let profile = stream.watch_profile();
     let send_probe = stream.capture_probe_sender();
-    let rtt = stream.path_rtt();
+    let path = stream.path_sample();
+    let traces = stream.trace_sender();
+    let observing = profile.clone();
+    let mut current = None;
     let (writer, reader) = stream.split_video();
     let mut pipeline = video_feedback::Pipeline::new(reader);
     share_session(
@@ -333,7 +338,33 @@ fn share_internet_session(stream: InternetStream, probes: Option<probe::HostProb
         profile,
         |_, event| {
             if matches!(event, Feedback::BeforeCapture) {
-                pipeline.rtt = rtt();
+                current = path();
+                pipeline.path(current);
+            }
+            if let Feedback::Frame(f) = &event
+                && observing.tracing()
+            {
+                let s = current.unwrap_or_default();
+                let us = |d: Duration| d.as_micros() as u64;
+                traces([
+                    f.sequence as u64,
+                    f.backend as u64,
+                    us(f.capture_time),
+                    us(f.queue),
+                    us(f.preparation),
+                    us(f.write_time),
+                    f.bytes as u64,
+                    pipeline.inflight as u64,
+                    pipeline.byte_limit as u64,
+                    us(s.rtt),
+                    s.cwnd,
+                    s.bandwidth,
+                    s.sent,
+                    s.lost,
+                    s.congestion,
+                    s.family,
+                    probes.as_ref().map_or(0, |p| p.paint_us(f.sequence)),
+                ]);
             }
             pipeline.feedback(event)
         },
@@ -370,6 +401,17 @@ fn complete_share(result: ShareEnd) -> Result<()> {
     }
 }
 
+struct Meter<'a, W>(&'a mut W, usize);
+impl<W: Write> Write for Meter<'_, W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(b)?;
+        self.1 += n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 fn share_session<W: Write>(
     mut stream: W,
     internet: bool,
@@ -379,12 +421,12 @@ fn share_session<W: Write>(
     signals: Option<probe::HostProbe>,
     mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant) -> (bool, bool),
 ) -> ShareEnd {
-    let capture = match LatestCapture::start(move |last| {
-        signals.as_ref().is_some_and(|p| {
+    let capture = match LatestCapture::start(move |last, kind| {
+        signals.as_ref().and_then(|p| {
             if let Some(at) = last {
                 p.frame_received(at);
             }
-            p.capture_stalled(Instant::now())
+            p.choose(kind)
         })
     }) {
         Ok(capture) => capture,
@@ -424,7 +466,11 @@ fn share_session<W: Write>(
     let mut native = protocol::AdaptiveEncoder::default();
     let result = loop {
         match feedback(&mut stream, Feedback::BeforeCapture) {
-            Ok(ack) => update_latency(ack, &mut native),
+            Ok(Some(ack)) => {
+                update_latency(Some(ack), &mut native);
+                continue;
+            }
+            Ok(None) => {}
             Err(error) => break ShareEnd::Connection(error),
         }
         let next = capture.next().map(|item| {
@@ -437,6 +483,7 @@ fn share_session<W: Write>(
                     },
                     at: Instant::now(),
                     backend: 0,
+                    capture_time: Duration::ZERO,
                 })
             })
         });
@@ -445,7 +492,11 @@ fn share_session<W: Write>(
                 frame,
                 at: captured,
                 backend,
+                capture_time,
             })) => {
+                let queue = captured.elapsed();
+                let begin = Instant::now();
+                let mut meter = Meter(&mut stream, 0);
                 let selected = profile.get();
                 let sent = if internet
                     && matches!(selected, protocol::VideoProfile::Native)
@@ -455,9 +506,10 @@ fn share_session<W: Write>(
                         observe_capture(&frame, sequence, backend, captured);
                     native.set_lossless_only(interacting || !profile.adaptive());
                     native.set_copy_tiles(dragging && profile.copy_tiles());
+                    native.set_fine(profile.fine());
                     native.set_hardware(profile.hardware());
                     native.write(
-                        &mut stream,
+                        &mut meter,
                         sequence,
                         frame.width,
                         frame.height,
@@ -467,7 +519,7 @@ fn share_session<W: Write>(
                     native.reset();
                     if internet {
                         protocol::write_internet_frame_timed(
-                            &mut stream,
+                            &mut meter,
                             sequence,
                             frame.width,
                             frame.height,
@@ -477,7 +529,7 @@ fn share_session<W: Write>(
                         .map(Some)
                     } else {
                         protocol::write_frame(
-                            &mut stream,
+                            &mut meter,
                             sequence,
                             frame.width,
                             frame.height,
@@ -503,6 +555,11 @@ fn share_session<W: Write>(
                     sequence,
                     captured,
                     preparation,
+                    bytes: meter.1,
+                    capture_time,
+                    queue,
+                    backend,
+                    write_time: begin.elapsed().saturating_sub(preparation),
                 };
                 match feedback(&mut stream, Feedback::Frame(frame)) {
                     Ok(ack) => update_latency(ack, &mut native),
@@ -551,10 +608,42 @@ fn view(addr: SocketAddr, certificate: &Path) -> Result<()> {
 const NATIVE_PROFILE: u8 = 4;
 
 struct ViewerNetwork {
+    trace: Box<dyn Fn()>,
     latency: Latency,
     profile: Arc<dyn Fn(u8) + Send + Sync>,
     route: Box<dyn Fn() -> Option<bool>>,
     control: Option<control_view::Open>,
+}
+
+// Predict only verified rectangular movement that follows the held mouse.
+// Never count an interpolated paint as a new remote frame.
+fn drag_delta(
+    damage: Option<protocol::Damage>,
+    anchor: Option<(i32, i32)>,
+    point: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let ([l, t, r, b], vx, vy) = damage?.moved?;
+    let (x, y) = anchor?;
+    let (nx, ny) = point?;
+    if x < l as i32 - 64 || x > r as i32 + 64 || y < t as i32 - 64 || y > b as i32 + 64 {
+        return None;
+    }
+    let (dx, dy) = ((nx - x).clamp(-24, 24), (ny - y).clamp(-24, 24));
+    (dx * vx as i32 + dy * vy as i32 > 0).then_some((dx, dy))
+}
+
+#[test]
+fn preview_requires_a_nearby_drag_in_the_confirmed_direction() {
+    let d = Some(protocol::Damage {
+        base: 1,
+        bounds: [0, 0, 400, 400],
+        moved: Some(([100, 100, 300, 300], 12, 0)),
+    });
+    let p = Some((150, 150));
+    assert_eq!(drag_delta(d, p, Some((190, 150))), Some((24, 0)));
+    assert_eq!(drag_delta(d, p, Some((130, 150))), None);
+    assert_eq!(drag_delta(d, Some((0, 0)), p), None);
+    assert_eq!(drag_delta(d, p, None), None);
 }
 
 fn display(
@@ -589,7 +678,7 @@ fn display(
     protocol::write_ack(&mut stream, displayed.frame.sequence)?;
     println!("Tela conectada.");
 
-    let (frame_sender, frames) = sync_channel(0);
+    let (frame_sender, frames) = sync_channel(1);
     if let Some(n) = &network {
         native.prepare_decoder(n.profile.clone());
     }
@@ -621,7 +710,10 @@ fn display(
                 native.prepare_decoder(notify.clone())
             }
             let sequence = frame.frame.sequence;
-            if frame_sender.send((frame, reading.elapsed())).is_err() {
+            if frame_sender
+                .send((frame, reading.elapsed(), Instant::now()))
+                .is_err()
+            {
                 return Ok(());
             }
             protocol::write_ack(&mut stream, sequence)?;
@@ -635,8 +727,24 @@ fn display(
     let internal_diagnostics = std::env::var_os("ONEDESK_INTERNAL_DIAGNOSTICS").is_some();
     let mut report: Option<diagnostics::Report> = None;
     let mut test_status = String::new();
+    let mut last_trace = None::<Instant>;
     let mut report_label = "";
     let mut previous_caption = None;
+    let mut anchor = None;
+    let mut confirmed = Instant::now();
+    let mut last_paint = confirmed;
+    let mut predicted = None;
+    let animation = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let mut enabled = 0i32;
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        ) != 0
+            && enabled != 0
+    };
     let mut route = 0;
     while window.is_open()
         && (control.as_ref().is_some_and(|control| control.active())
@@ -652,6 +760,25 @@ fn display(
         {
             (network.profile)(profile);
             last_profile = Instant::now();
+        }
+        if let Some(n) = &network {
+            let traces = n.latency.take_traces();
+            if let Some(active) = report.as_mut() {
+                if last_trace.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                    (n.trace)();
+                    last_trace = Some(Instant::now());
+                }
+                if traces
+                    .into_iter()
+                    .try_for_each(|row| active.trace(row))
+                    .is_err()
+                {
+                    report = None;
+                    report_label = " · Falha ao gravar CSV";
+                }
+            } else {
+                last_trace = None;
+            }
         }
         let reading = network.as_ref().and_then(|state| state.latency.reading());
         if let Some(control) = &mut control {
@@ -763,7 +890,15 @@ fn display(
         let input_active = control.as_ref().is_some_and(|control| control.active());
         let event_interval = Duration::from_millis(if input_active { 2 } else { 8 });
         match frames.recv_timeout(event_interval) {
-            Ok((frame, read_time)) => {
+            Ok((mut frame, mut read_time, queued)) => {
+                // Decode every delta, but avoid presenting a superseded frame after a UI stall.
+                if report.is_none()
+                    && queued.elapsed() > Duration::from_millis(8)
+                    && let Ok((latest, elapsed, _)) = frames.try_recv()
+                {
+                    frame = latest;
+                    read_time = elapsed;
+                }
                 let started = Instant::now();
                 let frame = Rc::new(frame);
                 display = window.update(Some(&frame));
@@ -772,6 +907,9 @@ fn display(
                     break;
                 }
                 displayed = frame;
+                anchor = control.as_ref().and_then(|c| c.drag_position());
+                predicted = None;
+                confirmed = Instant::now();
                 if let Some(control) = &mut control
                     && window.visible()
                 {
@@ -788,6 +926,25 @@ fn display(
             }
             Err(RecvTimeoutError::Timeout) => {
                 display = window.update(None);
+                let pointer = control.as_ref().and_then(|c| c.drag_position());
+                if pointer.is_none() {
+                    anchor = None;
+                }
+                let delta = if animation
+                    && report.is_none()
+                    && confirmed.elapsed() < Duration::from_millis(45)
+                {
+                    drag_delta(displayed.damage, anchor, pointer)
+                } else {
+                    None
+                };
+                if predicted != delta
+                    && (delta.is_none() || last_paint.elapsed() >= Duration::from_millis(8))
+                {
+                    window.preview(delta);
+                    last_paint = Instant::now();
+                    predicted = delta;
+                }
                 if display.is_err() {
                     break;
                 }

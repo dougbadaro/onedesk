@@ -1,3 +1,4 @@
+pub const LANES_GREETING: &[u8; 8] = b"ODCTRL08";
 pub const CLIPBOARD_PROBE_GREETING: &[u8; 8] = b"ODCTRL07";
 pub const CLIPBOARD_UPLOAD_GREETING: &[u8; 8] = b"ODCTRL06";
 pub const CLIPBOARD_GREETING: &[u8; 8] = b"ODCTRL05";

@@ -17,9 +17,50 @@ def numbers(rows, field):
     return None if not values else (mean(values), p95(values))
 
 
+def show_pipeline(path, rows):
+    print(f"\n{path.name} | {len(rows)} amostras do transmissor")
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["backend"]].append(row)
+    for kind, group in groups.items():
+        name = {"0": "Atualização", "1": "DXGI", "2": "GDI", "3": "WGC"}.get(kind, kind)
+        print(f"{name} ({len(group)} quadros)")
+        for field, label in [
+            ("acquire_wait_us", "Aquisição (inclui espera)"),
+            ("frame_age_us", "Fila antes da preparação"),
+            ("prepare_us", "Preparação"),
+            ("enqueue_us", "Escrita e despesas locais"),
+            ("marker_paint_us", "Até desenhar o marcador"),
+            ("rtt_us", "RTT"),
+        ]:
+            values = [int(r[field]) / 1000 for r in group if r.get(field)
+                      and (field not in ("marker_paint_us", "rtt_us") or int(r[field]) > 0)]
+            if values:
+                print(f"  {label} em ms | média {mean(values):.2f}, p95 {p95(values):.2f}")
+        for field in ("bytes", "pending_bytes", "limit_bytes"):
+            avg, tail = numbers(group, field)
+            print(f"  {field} | média {avg:.0f} B, p95 {tail} B")
+    # Path counters are cumulative. Ignore resets and out-of-order datagrams.
+    sent = lost = 0
+    ordered = sorted(rows, key=lambda r: int(r["sequence"]))
+    for a, b in zip(ordered, ordered[1:]):
+        if a["ip_version"] != b["ip_version"]:
+            continue
+        ds = int(b["sent_packets"]) - int(a["sent_packets"])
+        dl = int(b["lost_packets"]) - int(a["lost_packets"])
+        if ds >= 0 and dl >= 0:
+            sent += ds
+            lost += dl
+    if sent:
+        print(f"Perda estimada no intervalo | {lost}/{sent} pacotes ({100*lost/sent:.2f}%)")
+
+
 def show(path):
     with path.open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
+    if rows and {"sequence", "backend", "acquire_wait_us"}.issubset(rows[0]):
+        show_pipeline(path, rows)
+        return
     if rows and {"event_id", "result", "input_ack_us", "input_to_visual_us"}.issubset(rows[0]):
         show_input(path, rows)
         return

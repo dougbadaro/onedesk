@@ -27,6 +27,9 @@ impl AdaptiveEncoder {
         self.hardware = value;
         self.preload = true;
     }
+    pub fn set_fine(&mut self, enabled: bool) {
+        self.lossless.set_fine(enabled);
+    }
     pub fn set_copy_tiles(&mut self, enabled: bool) {
         self.lossless.set_copy_tiles(enabled);
     }

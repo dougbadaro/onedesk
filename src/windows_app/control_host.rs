@@ -8,17 +8,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use super::control_clipboard::Clipboard;
+use super::control_wire::LANES_GREETING;
 use super::control_wire::{
     CLIPBOARD_GREETING, CLIPBOARD_PROBE_GREETING, CLIPBOARD_UPLOAD_GREETING, Event, GREETING,
     LEGACY_GREETING, PACKET, PREVIOUS_GREETING, TEXT_GREETING, clipboard_header,
     clipboard_upload_details, reply,
 };
+use super::lanes::{ClipboardLane, Motion};
 use super::probe::HostProbe;
 
 #[derive(Default)]
 pub(super) struct Permission {
     online: bool,
     held: Held,
+    motion: Motion,
 }
 
 impl Permission {
@@ -47,12 +50,13 @@ pub(super) fn serve(
 
 fn run(
     stream: &mut ControlStream,
-    permission: &Mutex<Permission>,
+    permission: &Arc<Mutex<Permission>>,
     probes: &HostProbe,
 ) -> io::Result<()> {
     let mut greeting = [0; GREETING.len()];
     stream.read_packet(&mut greeting, Duration::from_secs(3))?;
     if ![
+        LANES_GREETING,
         CLIPBOARD_PROBE_GREETING,
         CLIPBOARD_GREETING,
         CLIPBOARD_UPLOAD_GREETING,
@@ -70,10 +74,29 @@ fn run(
     }
     let mut grant = [0; 8];
     getrandom::fill(&mut grant).map_err(|error| io::Error::other(error.to_string()))?;
-    let clipboard_probes = &greeting == CLIPBOARD_PROBE_GREETING;
+    let separate = &greeting == LANES_GREETING;
+    let clipboard_probes = separate || &greeting == CLIPBOARD_PROBE_GREETING;
     let upload = clipboard_probes || &greeting == CLIPBOARD_UPLOAD_GREETING;
     let clipboard = (upload || &greeting == CLIPBOARD_GREETING).then(Clipboard::start);
     stream.write_packet(&grant)?;
+    let mut lane = None;
+    let mut lease = None;
+    if separate {
+        lane = Some(ClipboardLane::open(stream, false, grant)?);
+        let active = permission.clone();
+        active.lock().unwrap().motion = Motion::default();
+        let signal = probes.clone();
+        lease = Some(stream.listen_motion(move |packet| {
+            if let Ok(mut state) = active.try_lock()
+                && state.allows_control()
+                && let Some(event) = state.motion.accept(grant, packet)
+                && state.held.apply(event)
+                && !state.held.buttons.is_empty()
+            {
+                signal.clicked(Instant::now());
+            }
+        }));
+    }
     println!("Controle remoto ativo.");
     let result = input_loop(
         stream,
@@ -82,8 +105,9 @@ fn run(
         (clipboard_probes || &greeting == GREETING).then_some(probes),
         &greeting == TEXT_GREETING || clipboard.is_some(),
         clipboard,
-        upload,
+        (upload, lane),
     );
+    drop(lease);
     println!("Controle remoto encerrado.");
     result
 }
@@ -95,8 +119,10 @@ fn input_loop(
     probes: Option<&HostProbe>,
     text: bool,
     mut clipboard: Option<Clipboard>,
-    upload: bool,
+    transfer: (bool, Option<ClipboardLane>),
 ) -> io::Result<()> {
+    let (upload, lane) = transfer;
+    let mut pending = std::collections::VecDeque::new();
     let mut target = None;
     loop {
         let mut packet = [0; PACKET];
@@ -105,6 +131,13 @@ fn input_loop(
             && let Some(clipboard) = &mut clipboard
             && let Some((size, paste)) = clipboard_upload_details(packet, grant)
         {
+            if lane.is_some() {
+                if paste || pending.len() >= 8 {
+                    return Err(io::Error::other("Transferência fora de ordem"));
+                }
+                pending.push_back(size);
+                continue;
+            }
             let mut bytes = vec![0; size];
             stream.read_packet(&mut bytes, Duration::from_secs(3))?;
             let state = permission.lock().unwrap();
@@ -136,6 +169,38 @@ fn input_loop(
         if !text && matches!(event, Event::Text(_)) {
             return Err(io::Error::other("Sessão sem suporte a texto."));
         }
+        if let (Some(channel), Some(clipboard)) = (&lane, &mut clipboard) {
+            let barrier = matches!(
+                event,
+                Event::Key {
+                    scan: 0x2f | 0x52,
+                    down: true,
+                    ..
+                } | Event::Point {
+                    button: 1..=3,
+                    down: true,
+                    ..
+                }
+            );
+            while let Some(size) = pending.front().copied() {
+                let Some(text) = channel.take(barrier)? else {
+                    break;
+                };
+                if text.len() != size {
+                    return Err(io::Error::other("Transferência inconsistente"));
+                }
+                let state = permission.lock().unwrap();
+                if !state.allows_control() {
+                    return Ok(());
+                }
+                if !clipboard.set_text(&text) {
+                    return Err(io::Error::other("Área de transferência indisponível"));
+                }
+                drop(state);
+                pending.pop_front();
+                channel.send(text)?;
+            }
+        }
         // Probe-aware older hosts strip this spare byte and simply echo a normal heartbeat.
         if matches!(event, Event::Pulse)
             && let Some(probes) = probes
@@ -151,7 +216,7 @@ fn input_loop(
             }
             probes.clicked(received);
             probes.automatic(flag, received);
-            let painter = target.get_or_insert_with(super::probe::painter);
+            let painter = target.get_or_insert_with(|| super::probe::painter(Some(probes.clone())));
             let applied = painter.try_send(super::probe::auto_color(flag)).is_ok();
             stream.write_packet(&reply(
                 super::probe::auto_id(flag),
@@ -178,6 +243,7 @@ fn input_loop(
             {
                 probes.arm(id, x, y, flag, received);
             }
+            state.motion.advance(event);
             let sent = state.held.apply(event);
             if sent && let Some(p) = probes {
                 match event {
@@ -200,7 +266,11 @@ fn input_loop(
         {
             let online = permission.lock().unwrap().allows_control();
             if online {
-                send_clipboard(stream, &text)?;
+                if let Some(channel) = &lane {
+                    channel.send(text)?;
+                } else {
+                    send_clipboard(stream, &text)?;
+                }
             }
         }
     }

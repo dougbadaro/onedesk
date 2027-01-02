@@ -10,6 +10,7 @@ pub(super) const SECOND_COLOR: u32 = 0xc22f76;
 pub(super) struct HostProbe {
     pending: Arc<Mutex<Option<Click>>>,
     interaction: Arc<Mutex<Interaction>>,
+    tuning: Arc<Mutex<Tuning>>,
 }
 
 #[derive(Default)]
@@ -19,7 +20,51 @@ struct Interaction {
     held: bool,
 }
 
+#[derive(Default)]
+struct Tuning {
+    samples: [Vec<u64>; 3],
+    next: Option<(u32, u32)>,
+    settled: bool,
+    paint: Option<(u32, u64)>,
+}
+
+impl Tuning {
+    fn record(&mut self, kind: u32, us: u64) {
+        if self.settled || !(1..=3).contains(&kind) || self.next.is_some() {
+            return;
+        }
+        let samples = &mut self.samples[kind as usize - 1];
+        if samples.len() >= 6 {
+            return;
+        }
+        samples.push(us);
+        if samples.len() < 6 {
+            return;
+        }
+        samples.sort_unstable();
+        // One slow sample (e.g. during initialization) must not force a switch.
+        let slow = samples[3] > 30000 || samples[4] > 55000;
+        if slow && kind != 2 {
+            self.next = Some((kind, if kind == 3 { 1 } else { 2 }));
+        } else {
+            let score = |s: &Vec<u64>| s[3] * 2 + s[4];
+            let current = score(samples);
+            self.settled = true;
+            if let Some((i, _)) = self
+                .samples
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.len() >= 6 && score(s) + 15000 < current)
+                .min_by_key(|(_, s)| score(s))
+            {
+                self.next = Some((kind, i as u32 + 1));
+            }
+        }
+    }
+}
+
 struct Click {
+    painted: Option<Instant>,
     id: u32,
     x: u16,
     y: u16,
@@ -40,6 +85,25 @@ pub(super) fn auto_color(flag: u8) -> u32 {
 }
 
 impl HostProbe {
+    pub(super) fn paint_us(&self, seq: u32) -> u64 {
+        self.tuning
+            .lock()
+            .unwrap()
+            .paint
+            .filter(|p| p.0 == seq)
+            .map_or(0, |p| p.1)
+    }
+    pub(super) fn choose(&self, kind: u32) -> Option<u32> {
+        if kind == 3 && self.capture_stalled(Instant::now()) {
+            return Some(0);
+        }
+        self.tuning
+            .lock()
+            .unwrap()
+            .next
+            .take()
+            .and_then(|(from, to)| (from == kind).then_some(to))
+    }
     pub(super) fn clicked(&self, at: Instant) {
         let mut state = self.interaction.lock().unwrap();
         state.last = Some(at);
@@ -85,6 +149,7 @@ impl HostProbe {
     }
     pub(super) fn automatic(&self, flag: u8, received: Instant) {
         *self.pending.lock().unwrap() = Some(Click {
+            painted: None,
             id: auto_id(flag),
             x: CENTER,
             y: CENTER,
@@ -100,6 +165,7 @@ impl HostProbe {
             _ => return,
         };
         *self.pending.lock().unwrap() = Some(Click {
+            painted: None,
             id,
             x,
             y,
@@ -140,6 +206,16 @@ impl HostProbe {
         );
         if color != Some(click.expected) {
             return None;
+        }
+        if let Some(painted) = click.painted
+            && let Some(delay) = at.checked_duration_since(painted)
+        {
+            let mut t = self.tuning.lock().unwrap();
+            t.paint = Some((
+                sequence,
+                painted.duration_since(click.received).as_micros() as u64,
+            ));
+            t.record(backend, delay.as_micros() as u64);
         }
         let result = CaptureProbe {
             id: click.id,
@@ -198,7 +274,7 @@ fn match_patch(
 }
 
 // The receiver owns the window. Dropping the session sender closes it even on disconnect.
-pub(super) fn painter() -> std::sync::mpsc::SyncSender<u32> {
+pub(super) fn painter(probe: Option<HostProbe>) -> std::sync::mpsc::SyncSender<u32> {
     use std::ptr::null_mut;
     use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
     let (tx, rx) = std::sync::mpsc::sync_channel::<u32>(1);
@@ -243,6 +319,14 @@ pub(super) fn painter() -> std::sync::mpsc::SyncSender<u32> {
             let brush = CreateSolidBrush(rgb.swap_bytes() >> 8);
             FillRect(dc, &rect, brush);
             GdiFlush();
+            let painted = Instant::now();
+            if let Some(p) = &probe
+                && let Some(click) = p.pending.lock().unwrap().as_mut()
+                && click.expected == rgb
+                && click.received <= painted
+            {
+                click.painted = Some(painted);
+            }
             DeleteObject(brush);
             ReleaseDC(hwnd, dc);
         }
@@ -265,7 +349,7 @@ mod tests {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        let painter = painter();
+        let painter = painter(None);
         let desktop = std::ptr::null_mut();
         for flag in AUTO..AUTO + 4 {
             let color = auto_color(flag);
@@ -292,6 +376,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn calibration_ignores_spikes_and_selects_best_stable_backend() {
+        let mut t = Tuning::default();
+        for ms in [8, 9, 10, 11, 12, 120] {
+            t.record(3, ms * 1000);
+        }
+        assert_eq!(t.next, None);
+        let mut t = Tuning::default();
+        for (kind, ms, next) in [(3, 45, 1), (1, 32, 2), (2, 48, 1)] {
+            for _ in 0..6 {
+                t.record(kind, ms * 1000);
+            }
+            assert_eq!(t.next.take(), Some((kind, next)));
+        }
+        assert!(t.settled);
     }
 
     #[test]
@@ -361,10 +462,9 @@ mod tests {
     #[ignore = "visible local marker; no keyboard or mouse events, no screen data stored or sent"]
     fn compare_capture_backends() {
         use crate::capture::{DesktopCapture, LatestCapture};
-        let paint = painter();
+        let paint = painter(None);
         for kind in [2, 3, 1] {
-            let cap =
-                LatestCapture::start_with(move || DesktopCapture::for_benchmark(kind)).unwrap();
+            let cap = LatestCapture::start_with(move || DesktopCapture::for_backend(kind)).unwrap();
             let started = Instant::now();
             let available = loop {
                 match cap.next() {

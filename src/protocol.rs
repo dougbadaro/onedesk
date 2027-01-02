@@ -58,7 +58,15 @@ pub struct Frame {
     pub pixels: Vec<u32>,
 }
 
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Damage {
+    pub base: u32,
+    pub bounds: [u32; 4],
+    pub moved: Option<([u32; 4], i16, i16)>,
+}
+
 pub struct ReceivedFrame {
+    pub damage: Option<Damage>,
     pub avc: bool,
     pub frame: Frame,
     pub native_tiles: Option<usize>,
@@ -334,6 +342,7 @@ fn read_frame_inner(
         };
         #[cfg(windows)]
         return Ok(Some(ReceivedFrame {
+            damage: None,
             avc: true,
             frame: Frame {
                 sequence,
@@ -394,6 +403,7 @@ fn read_frame_inner(
         native.reset();
     }
     Ok(Some(ReceivedFrame {
+        damage: None,
         avc: false,
         frame: Frame {
             desktop,

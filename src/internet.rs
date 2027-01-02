@@ -27,7 +27,21 @@ const IO_TIMEOUT: Duration = Duration::from_secs(12);
 const LATENCY_TAG: &[u8; 6] = b"odlat1";
 const LATENCY_DETAILS_TAG: &[u8; 6] = b"odlat2";
 const LATENCY_REPORT_TAG: &[u8; 6] = b"odlat3";
+const TRACE: &[u8] = b"odtrc1";
+pub type FrameTrace = [u64; 17];
+#[derive(Default, Clone, Copy)]
+pub struct PathSample {
+    pub rtt: Duration,
+    pub cwnd: u64,
+    pub bandwidth: u64,
+    pub lost: u64,
+    pub sent: u64,
+    pub congestion: u64,
+    pub family: u64,
+}
+const FINE: &[u8] = b"odfine1";
 const COPY_TILES: &[u8] = b"odcopy1";
+mod routes;
 const PROFILE_TAG: &[u8; 6] = b"odvid1";
 const CAPTURE_TAG: &[u8; 6] = b"odcap1";
 
@@ -172,7 +186,12 @@ impl Internet {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let endpoint = runtime.block_on(builder.alpns(vec![ALPN.to_vec()]).bind())?;
+        let endpoint = runtime.block_on(
+            builder
+                .path_selector(Arc::new(routes::Interactive))
+                .alpns(vec![ALPN.to_vec()])
+                .bind(),
+        )?;
         Ok(Self { endpoint, runtime })
     }
 
@@ -254,6 +273,7 @@ impl Internet {
                 continue;
             };
             let mut stream = InternetStream {
+                motions: Default::default(),
                 send,
                 recv,
                 connection,
@@ -302,6 +322,7 @@ impl Internet {
             .runtime
             .block_on(async { timeout(IO_TIMEOUT, connection.open_bi()).await })??;
         let mut stream = InternetStream {
+            motions: Default::default(),
             send,
             recv,
             connection,
@@ -312,7 +333,17 @@ impl Internet {
     }
 }
 
+type MotionHandler = Box<dyn Fn([u8; 20]) + Send + Sync>;
+#[derive(Clone, Default)]
+struct MotionBus(Arc<Mutex<Option<MotionHandler>>>);
+pub struct MotionLease(MotionBus);
+impl Drop for MotionLease {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().take();
+    }
+}
 pub struct InternetStream {
+    motions: MotionBus,
     send: SendStream,
     recv: RecvStream,
     connection: Connection,
@@ -350,6 +381,7 @@ impl InternetStream {
     ) -> impl Fn() -> io::Result<ControlStream> + Send + use<> {
         let connection = self.connection.clone();
         let runtime = self.runtime.clone();
+        let motions = self.motions.clone();
         move || {
             let (send, recv) = runtime
                 .block_on(async {
@@ -364,6 +396,8 @@ impl InternetStream {
                 .map_err(io::Error::other)?;
             send.set_priority(1).map_err(io::Error::other)?;
             Ok(ControlStream {
+                connection: connection.clone(),
+                motions: motions.clone(),
                 send,
                 recv,
                 runtime: runtime.clone(),
@@ -377,7 +411,10 @@ impl InternetStream {
             // Older senders ignore the extra capability advertisement.
             if profile == 4 {
                 #[cfg(windows)]
-                let _ = connection.send_datagram(COPY_TILES.to_vec().into());
+                {
+                    let _ = connection.send_datagram(COPY_TILES.to_vec().into());
+                    let _ = connection.send_datagram(FINE.to_vec().into());
+                }
                 let mut capability = packet.clone();
                 capability.push(if cfg!(target_os = "android") { 6 } else { 5 });
                 let _ = connection.send_datagram(capability.into());
@@ -392,10 +429,26 @@ impl InternetStream {
         let preference = VideoPreference::default();
         let output = preference.0.clone();
         let copies = preference.1.clone();
+        let tracing = preference.2.clone();
+        let motions = self.motions.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
+                if let Some(bytes) = packet.strip_prefix(b"odmov1")
+                    && let Ok(data) = bytes.try_into()
+                {
+                    if let Some(handler) = motions.0.lock().unwrap().as_ref() {
+                        handler(data);
+                    }
+                    continue;
+                }
+                if packet.as_ref() == TRACE {
+                    *tracing.lock().unwrap() = Some(Instant::now());
+                    continue;
+                }
                 if packet.as_ref() == COPY_TILES {
-                    copies.store(1, Ordering::Relaxed);
+                    copies.fetch_or(1, Ordering::Relaxed);
+                } else if packet.as_ref() == FINE {
+                    copies.fetch_or(3, Ordering::Relaxed);
                 }
                 if let Some([profile @ 1..=7]) = packet.strip_prefix(PROFILE_TAG) {
                     let old = output.load(Ordering::Relaxed);
@@ -454,8 +507,22 @@ impl InternetStream {
         let latest = Latency::default();
         let output = latest.0.clone();
         let probes = latest.1.clone();
+        let traces = latest.2.clone();
         self.runtime.spawn(async move {
             while let Ok(packet) = connection.read_datagram().await {
+                if let Some(raw) = packet.strip_prefix(TRACE)
+                    && raw.len() == std::mem::size_of::<FrameTrace>()
+                {
+                    let row = std::array::from_fn(|i| {
+                        u64::from_be_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap())
+                    });
+                    let mut queue = traces.lock().unwrap();
+                    if queue.len() >= 128 {
+                        queue.pop_front();
+                    }
+                    queue.push_back(row);
+                    continue;
+                }
                 if let Some(probe) = parse_capture_probe(&packet) {
                     let mut probes = probes.lock().unwrap();
                     if probes.len() >= 128 {
@@ -486,6 +553,48 @@ impl InternetStream {
         selected_ip_path(&self.connection)
     }
 
+    pub fn path_sample(&self) -> impl Fn() -> Option<PathSample> + use<> {
+        let connection = self.connection.clone();
+        move || {
+            connection
+                .paths()
+                .iter()
+                .find(|p| p.is_selected())
+                .map(|p| {
+                    let stats = p.stats();
+                    let family = match p.remote_addr() {
+                        iroh::TransportAddr::Ip(ip) if ip.is_ipv4() => 4,
+                        iroh::TransportAddr::Ip(_) => 6,
+                        _ => 0,
+                    };
+                    PathSample {
+                        rtt: p.rtt(),
+                        cwnd: stats.cwnd,
+                        bandwidth: stats.bandwidth_estimate.unwrap_or(0),
+                        lost: stats.lost_packets,
+                        sent: stats.sent_packets,
+                        congestion: stats.congestion_events,
+                        family,
+                    }
+                })
+        }
+    }
+    pub fn trace_sender(&self) -> impl Fn(FrameTrace) + use<> {
+        let connection = self.connection.clone();
+        move |row| {
+            let mut packet = TRACE.to_vec();
+            for v in row {
+                packet.extend_from_slice(&v.to_be_bytes());
+            }
+            let _ = connection.send_datagram(packet.into());
+        }
+    }
+    pub fn request_trace(&self) -> impl Fn() + use<> {
+        let connection = self.connection.clone();
+        move || {
+            let _ = connection.send_datagram(TRACE.to_vec().into());
+        }
+    }
     pub fn path_rtt(&self) -> impl Fn() -> Option<Duration> + use<> {
         let connection = self.connection.clone();
         move || {
@@ -513,12 +622,61 @@ impl InternetStream {
 }
 
 pub struct ControlStream {
+    connection: Connection,
+    motions: MotionBus,
     send: SendStream,
     recv: RecvStream,
     runtime: Handle,
 }
 
 impl ControlStream {
+    pub fn motion_sender(&self) -> impl Fn([u8; 20]) -> bool + use<> {
+        let c = self.connection.clone();
+        move |data| {
+            let mut packet = b"odmov1".to_vec();
+            packet.extend_from_slice(&data);
+            c.send_datagram(packet.into()).is_ok()
+        }
+    }
+    pub fn listen_motion(&self, handler: impl Fn([u8; 20]) + Send + Sync + 'static) -> MotionLease {
+        *self.motions.0.lock().unwrap() = Some(Box::new(handler));
+        MotionLease(self.motions.clone())
+    }
+    pub fn clipboard(
+        &self,
+        initiate: bool,
+        grant: [u8; 8],
+    ) -> io::Result<(StreamWriter, StreamReader)> {
+        let (mut send, mut recv) = self
+            .runtime
+            .block_on(async {
+                timeout(Duration::from_secs(3), async {
+                    if initiate {
+                        self.connection.open_bi().await
+                    } else {
+                        self.connection.accept_bi().await
+                    }
+                })
+                .await
+            })
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        send.set_priority(-1).map_err(io::Error::other)?;
+        if initiate {
+            control_write(&self.runtime, &mut send, &grant)?;
+        } else {
+            let mut token = [0; 8];
+            control_read(&self.runtime, &mut recv, &mut token, Duration::from_secs(3))?;
+            if token != grant {
+                return Err(io::Error::other("Sessão da área de transferência inválida"));
+            }
+        }
+        Ok((
+            StreamWriter(send, self.runtime.clone()),
+            StreamReader(recv, self.runtime.clone()),
+        ))
+    }
+
     pub fn split(self) -> (StreamWriter, StreamReader) {
         (
             StreamWriter(self.send, self.runtime.clone()),
@@ -601,10 +759,19 @@ fn selected_ip_path(connection: &Connection) -> Option<bool> {
         .map(|path| path.is_ip())
 }
 
-#[derive(Default)]
-pub struct VideoPreference(Arc<AtomicU8>, Arc<AtomicU8>);
+#[derive(Default, Clone)]
+pub struct VideoPreference(Arc<AtomicU8>, Arc<AtomicU8>, Arc<Mutex<Option<Instant>>>);
 
 impl VideoPreference {
+    pub fn tracing(&self) -> bool {
+        self.2
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+    }
+    pub fn fine(&self) -> bool {
+        self.1.load(Ordering::Relaxed) & 2 != 0
+    }
     pub fn copy_tiles(&self) -> bool {
         self.1.load(Ordering::Relaxed) != 0
     }
@@ -677,9 +844,13 @@ pub struct CaptureProbe {
 pub struct Latency(
     Arc<Mutex<RecentReading>>,
     Arc<Mutex<VecDeque<CaptureProbe>>>,
+    Arc<Mutex<VecDeque<FrameTrace>>>,
 );
 
 impl Latency {
+    pub fn take_traces(&self) -> Vec<FrameTrace> {
+        self.2.lock().unwrap().drain(..).collect()
+    }
     pub fn take_capture_probes(&self) -> Vec<CaptureProbe> {
         self.1.lock().unwrap().drain(..).collect()
     }
@@ -864,14 +1035,14 @@ mod tests {
                     let profile = stream.watch_profile();
                     let deadline = Instant::now() + Duration::from_secs(3);
                     while (matches!(profile.get(), VideoProfile::Legacy)
-                        || (cfg!(windows) && !profile.copy_tiles()))
+                        || (cfg!(windows) && (!profile.copy_tiles() || !profile.fine())))
                         && Instant::now() < deadline
                     {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     assert!(matches!(profile.get(), VideoProfile::Native));
                     #[cfg(windows)]
-                    assert!(profile.copy_tiles());
+                    assert!(profile.copy_tiles() && profile.fine());
                     protocol::NativeEncoder::default().write(
                         &mut stream,
                         visits,
@@ -887,7 +1058,16 @@ mod tests {
                     let mut packet = [0; 4];
                     input.read_packet(&mut packet, Duration::from_secs(3))?;
                     assert_eq!(&packet, b"ping");
+                    let (sent, moves) = std::sync::mpsc::channel();
+                    let _lease = input.listen_motion(move |p| {
+                        let _ = sent.send(p);
+                    });
                     input.write_packet(b"pong")?;
+                    let (mut tx, mut rx) = input.clipboard(false, [7; 8])?;
+                    rx.read_packet(&mut packet, Duration::from_secs(3))?;
+                    assert_eq!(&packet, b"text");
+                    assert_eq!(moves.recv_timeout(Duration::from_secs(3)).unwrap(), [4; 20]);
+                    tx.write_packet(b"read")?;
                     // Keep the stream alive until the peer has consumed the reply.
                     input.read_packet(&mut packet, Duration::from_secs(3))?;
                     assert_eq!(&packet, b"done");
@@ -943,6 +1123,11 @@ mod tests {
                     .read_packet(&mut packet, Duration::from_secs(3))
                     .unwrap();
                 assert_eq!(&packet, b"pong");
+                let (mut tx, mut rx) = input.clipboard(true, [7; 8]).unwrap();
+                assert!(input.motion_sender()([4; 20]));
+                tx.write_packet(b"text").unwrap();
+                rx.read_packet(&mut packet, Duration::from_secs(3)).unwrap();
+                assert_eq!(&packet, b"read");
                 input.write_packet(b"done").unwrap();
                 Some(input)
             } else {

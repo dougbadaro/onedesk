@@ -78,6 +78,7 @@ pub(super) struct Report {
     destination: BufWriter<File>,
     control_path: Option<PathBuf>,
     control_log: Option<BufWriter<File>>,
+    trace_log: Option<BufWriter<File>>,
     started: Instant,
     last_flush: Instant,
     last_window: Option<u32>,
@@ -147,12 +148,34 @@ impl Report {
             destination,
             control_path: None,
             control_log: None,
+            trace_log: None,
             started,
             last_flush: started,
             last_window: None,
         })
     }
 
+    pub(super) fn trace(&mut self, row: onedesk::internet::FrameTrace) -> io::Result<()> {
+        if self.trace_log.is_none() {
+            let base = self
+                .control_path
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Sem caminho"))?;
+            let path = base.with_extension("").with_extension("pipeline.csv");
+            let mut log =
+                BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
+            writeln!(
+                log,
+                "sequence,backend,acquire_wait_us,frame_age_us,prepare_us,enqueue_us,bytes,pending_bytes,limit_bytes,rtt_us,cwnd_bytes,estimated_bps,sent_packets,lost_packets,congestion_events,ip_version,marker_paint_us"
+            )?;
+            self.trace_log = Some(log);
+        }
+        writeln!(
+            self.trace_log.as_mut().unwrap(),
+            "{}",
+            row.map(|n| n.to_string()).join(",")
+        )
+    }
     pub(super) fn expired(&self) -> bool {
         self.started.elapsed() >= Duration::from_secs(60)
     }
@@ -219,6 +242,9 @@ impl Report {
     pub(super) fn flush_periodically(&mut self) -> io::Result<()> {
         if self.last_flush.elapsed() >= Duration::from_secs(1) {
             self.destination.flush()?;
+            if let Some(log) = &mut self.trace_log {
+                log.flush()?;
+            }
             if let Some(log) = &mut self.control_log {
                 log.flush()?;
             }
@@ -228,6 +254,9 @@ impl Report {
     }
 
     pub(super) fn finish(mut self) -> io::Result<()> {
+        if let Some(log) = &mut self.trace_log {
+            log.flush()?;
+        }
         if let Some(log) = &mut self.control_log {
             log.flush()?;
         }
@@ -388,6 +417,7 @@ mod tests {
         report
             .frame(
                 &ReceivedFrame {
+                    damage: None,
                     avc: false,
                     frame: Frame {
                         desktop: (1920, 1080),

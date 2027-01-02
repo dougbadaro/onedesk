@@ -24,11 +24,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::control_clipboard::Clipboard;
+use super::control_wire::LANES_GREETING;
 use super::control_wire::{
     CLIPBOARD_PROBE_GREETING, CLIPBOARD_RESPONSE, CLIPBOARD_UPLOAD_GREETING, Event, GREETING,
     PREVIOUS_GREETING, RESPONSE, clipboard_length, clipboard_upload,
 };
 use super::diagnostics::{ControlSample, Report};
+use super::lanes::{ClipboardLane, Motion};
 use super::probe::{FIRST_COLOR, SECOND_COLOR, marker, opposite};
 use onedesk::session::Result;
 
@@ -133,6 +135,17 @@ impl Viewer {
         self.label
     }
 
+    pub(super) fn drag_position(&self) -> Option<(i32, i32)> {
+        let state = self.hook.state.borrow();
+        (state.enabled && state.buttons == 2 && unsafe { GetFocus() } == self.hook.hwnd).then(
+            || {
+                (
+                    (state.position.0 as usize * state.dimensions.0 / 65536) as i32,
+                    (state.position.1 as usize * state.dimensions.1 / 65536) as i32,
+                )
+            },
+        )
+    }
     pub(super) fn active(&self) -> bool {
         self.hook.state.borrow().enabled
     }
@@ -439,6 +452,7 @@ fn connect(
         Ok((stream, grant))
     };
     let (greeting, (stream, grant)) = [
+        LANES_GREETING,
         CLIPBOARD_PROBE_GREETING,
         CLIPBOARD_UPLOAD_GREETING,
         GREETING,
@@ -448,9 +462,19 @@ fn connect(
     .take_while(|_| state.load(Ordering::Acquire) == WAITING)
     .find_map(|greeting| handshake(greeting).ok().map(|stream| (greeting, stream)))
     .ok_or_else(|| io::Error::other("Não foi possível abrir o canal de controle."))?;
-    let details = greeting == CLIPBOARD_PROBE_GREETING || greeting == GREETING;
+    let separate = greeting == LANES_GREETING;
+    let lane = if separate {
+        Some(ClipboardLane::open(&stream, true, grant)?)
+    } else {
+        None
+    };
+    let send_move = stream.motion_sender();
+    let mut motion = Motion::default();
+    let mut pending_move = None::<Event>;
+    let mut settled = Instant::now();
+    let details = separate || greeting == CLIPBOARD_PROBE_GREETING || greeting == GREETING;
     let clipboard_enabled =
-        greeting == CLIPBOARD_PROBE_GREETING || greeting == CLIPBOARD_UPLOAD_GREETING;
+        separate || greeting == CLIPBOARD_PROBE_GREETING || greeting == CLIPBOARD_UPLOAD_GREETING;
     let mut clipboard = clipboard_enabled.then(Clipboard::start);
     let incoming = Arc::new(Mutex::new(None::<String>));
     let (mut send, mut read) = stream.split();
@@ -490,18 +514,34 @@ fn connect(
     let poll = Duration::from_millis(if clipboard_enabled { 100 } else { 250 });
     let pulse = Duration::from_millis(if clipboard_enabled { 150 } else { 750 });
     while state.load(Ordering::Acquire) == ENABLED {
-        let event = following
-            .take()
-            .map_or_else(|| events.recv_timeout(poll), Ok);
+        let event = following.take().map_or_else(
+            || {
+                events.recv_timeout(if pending_move.is_some() {
+                    Duration::from_millis(16)
+                } else {
+                    poll
+                })
+            },
+            Ok,
+        );
         if state.load(Ordering::Acquire) != ENABLED {
             break;
         }
         if let Some(clipboard) = &mut clipboard {
-            let remote = incoming.lock().unwrap().take();
+            let mut remote = incoming.lock().unwrap().take();
+            if let Some(channel) = &lane {
+                while let Some(text) = channel.take(false)? {
+                    remote = Some(text);
+                }
+            }
             if let Some(text) = clipboard.take_text() {
                 // Send a local copy before forwarding a queued Ctrl+V.
                 let mut packet = clipboard_upload(grant, text.len(), false).to_vec();
-                packet.extend_from_slice(text.as_bytes());
+                if let Some(channel) = &lane {
+                    channel.send(text)?;
+                } else {
+                    packet.extend_from_slice(text.as_bytes());
+                }
                 send.write_packet(&packet)?;
             } else if let Some(text) = remote
                 && !text.contains('\0')
@@ -509,6 +549,14 @@ fn connect(
             {
                 incoming.lock().unwrap().get_or_insert(text);
             }
+        }
+        // End each burst with a reliable position. Keep it ordered before a button or key.
+        if !matches!(&event,Ok((_,e,_)) if e.is_motion())
+            && let Some(last) = pending_move.take()
+        {
+            send.write_packet(&last.encode(grant, 0))?;
+            motion.advance(last);
+            settled = Instant::now();
         }
         match event {
             Ok((id, event, flag)) => {
@@ -518,6 +566,20 @@ fn connect(
                     event
                 };
                 if state.load(Ordering::Acquire) == ENABLED {
+                    if separate
+                        && event.is_motion()
+                        && let Event::Point { x, y, .. } = event
+                        && settled.elapsed() < Duration::from_millis(65)
+                        && send_move(motion.packet(grant, x, y))
+                    {
+                        pending_move = Some(event);
+                        continue;
+                    }
+                    if event.is_motion() {
+                        settled = Instant::now();
+                        pending_move = None;
+                    }
+                    motion.advance(event);
                     let mut packet =
                         event.encode(grant, if matches!(event, Event::Pulse) { 0 } else { id });
                     if details {
@@ -556,6 +618,7 @@ fn newest_motion(
 }
 
 struct Hook {
+    hwnd: HWND,
     handler: nwg::RawEventHandler,
     state: Rc<RefCell<Capture>>,
     system_keys: HHOOK,
@@ -578,6 +641,7 @@ struct Capture {
     system_keys: bool,
     overflow: bool,
     buttons: u8,
+    position: (u16, u16),
     dimensions: (usize, usize),
     events: VecDeque<(Instant, Event)>,
 }
@@ -614,6 +678,7 @@ impl Hook {
             });
         }
         Ok(Self {
+            hwnd,
             handler,
             state,
             system_keys,
@@ -743,6 +808,7 @@ fn input(
                         enlarge,
                     )
                 {
+                    state.position = (x, y);
                     state.push(Event::Point {
                         x,
                         y,

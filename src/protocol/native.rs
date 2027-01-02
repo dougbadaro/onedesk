@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 const TILE: usize = 64;
 const META: usize = 12;
+const FINE: u16 = 0x4000;
 const COPY: u16 = 0x8000;
 const MOTION: u16 = 0xffff;
 const MAX_EDGE: u32 = 4096;
@@ -106,6 +107,76 @@ impl Grid {
         None
     }
 
+    fn bounds(&self, tile: usize) -> [u32; 4] {
+        let x = tile % self.columns * TILE;
+        let y = tile / self.columns * TILE;
+        [
+            x as u32,
+            y as u32,
+            (x + TILE).min(self.width) as u32,
+            (y + TILE).min(self.height) as u32,
+        ]
+    }
+
+    fn subrows(
+        &self,
+        tile: usize,
+        sub: usize,
+    ) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let x = tile % self.columns * TILE + sub % 4 * 16;
+        let y = tile / self.columns * TILE + sub / 4 * 16;
+        let len = self.width.saturating_sub(x).min(16) * 4;
+        (y..(y + 16).min(self.height))
+            .filter(move |_| len > 0)
+            .map(move |row| {
+                let i = (row * self.width + x) * 4;
+                i..i + len
+            })
+    }
+
+    // A mixed edge tile often contains stationary wallpaper, moved text and
+    // newly exposed pixels. Only send the 16x16 cells that cannot be reused.
+    fn fine(
+        &self,
+        tile: usize,
+        offset: Option<isize>,
+        old: &[u8],
+        new: &[u8],
+        out: &mut Vec<u8>,
+    ) -> bool {
+        let mut literal = 0u16;
+        let mut copied = 0u16;
+        for sub in 0..16 {
+            if self.subrows(tile, sub).all(|r| new[r.clone()] == old[r]) {
+                continue;
+            }
+            if let Some(shift) = offset
+                && self.subrows(tile, sub).all(|r| {
+                    let i = r.start.wrapping_add_signed(shift);
+                    old[i..i + r.len()] == new[r]
+                })
+            {
+                copied |= 1 << sub;
+            } else {
+                literal |= 1 << sub;
+            }
+        }
+        if literal == u16::MAX {
+            return false;
+        }
+        for word in [tile as u16 | FINE, literal, copied] {
+            out.extend_from_slice(&word.to_be_bytes());
+        }
+        for sub in 0..16 {
+            if literal & (1 << sub) != 0 {
+                for r in self.subrows(tile, sub) {
+                    out.extend_from_slice(&new[r]);
+                }
+            }
+        }
+        true
+    }
+
     fn rows(&self, tile: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         let x = (tile % self.columns) * TILE;
         let y = (tile / self.columns) * TILE;
@@ -131,9 +202,12 @@ impl Reference {
 }
 
 #[derive(Default)]
-pub struct NativeEncoder(Reference, bool);
+pub struct NativeEncoder(Reference, bool, bool);
 
 impl NativeEncoder {
+    pub(super) fn set_fine(&mut self, enabled: bool) {
+        self.2 = enabled;
+    }
     pub(super) fn set_copy_tiles(&mut self, enabled: bool) {
         self.1 = enabled;
     }
@@ -197,6 +271,17 @@ impl NativeEncoder {
                         && grid.identical(tile, offset, &self.0.pixels, &pixels)
                     {
                         patch.extend_from_slice(&(COPY | tile as u16).to_be_bytes());
+                        continue;
+                    }
+                    if self.2
+                        && grid.fine(
+                            tile,
+                            motion.and_then(|m| grid.offset(tile, m)),
+                            &self.0.pixels,
+                            &pixels,
+                            &mut patch,
+                        )
+                    {
                         continue;
                     }
                     patch.extend_from_slice(&(tile as u16).to_be_bytes());
@@ -316,6 +401,16 @@ impl NativeDecoder {
         }
         #[cfg(windows)]
         self.avc.restart();
+        let mut changed = [width, height, 0, 0];
+        let mut moved = [width, height, 0, 0];
+        let mut movement = None;
+        let mut area = 0;
+        let expand = |b: &mut [u32; 4], r: [u32; 4]| {
+            b[0] = b[0].min(r[0]);
+            b[1] = b[1].min(r[1]);
+            b[2] = b[2].max(r[2]);
+            b[3] = b[3].max(r[3]);
+        };
         let tiles = if base == 0 {
             self.reference.pixels = raw;
             grid.count()
@@ -343,16 +438,65 @@ impl NativeDecoder {
                     return Err(invalid("Identificador de região incompleto"));
                 };
                 let tag = u16::from_be_bytes(*tile);
-                let tile = (tag & !COPY) as usize;
+                let tile = (tag & !(COPY | FINE)) as usize;
                 if tile >= grid.count() || previous.is_some_and(|index| index >= tile) {
                     return Err(invalid("Região de imagem nativa inválida"));
                 }
                 previous = Some(tile);
                 input = remaining;
+                let bounds = grid.bounds(tile);
+                expand(&mut changed, bounds);
+                if tag & FINE != 0 {
+                    let Some(([a, b, c, d], rest)) = input.split_first_chunk::<4>() else {
+                        return Err(invalid("Máscara ausente"));
+                    };
+                    let literal = u16::from_be_bytes([*a, *b]);
+                    let copied = u16::from_be_bytes([*c, *d]);
+                    if tag & COPY != 0 || literal & copied != 0 || literal | copied == 0 {
+                        return Err(invalid("Máscara inválida"));
+                    }
+                    input = rest;
+                    for sub in 0..16 {
+                        let bit = 1 << sub;
+                        if (copied | literal) & bit == 0 {
+                            continue;
+                        }
+                        let mut rows = grid.subrows(tile, sub).peekable();
+                        if rows.peek().is_none() {
+                            return Err(invalid("Bloco fora da imagem"));
+                        }
+                        if copied & bit != 0 {
+                            let Some((mv, old)) = &source else {
+                                return Err(invalid("Sem referência"));
+                            };
+                            let shift = grid
+                                .offset(tile, *mv)
+                                .ok_or_else(|| invalid("Origem inválida"))?;
+                            for row in rows {
+                                let i = row.start.wrapping_add_signed(shift);
+                                self.reference.pixels[row.clone()]
+                                    .copy_from_slice(&old[i..i + row.len()]);
+                            }
+                        } else {
+                            for row in rows {
+                                let Some((data, rest)) = input.split_at_checked(row.len()) else {
+                                    return Err(invalid("Bloco incompleto"));
+                                };
+                                self.reference.pixels[row].copy_from_slice(data);
+                                input = rest;
+                            }
+                        }
+                    }
+                    count += 1;
+                    continue;
+                }
                 if tag & COPY != 0 {
                     let Some((mv, old)) = &source else {
                         return Err(invalid("Deslocamento ausente"));
                     };
+                    expand(&mut moved, bounds);
+                    movement = Some(*mv);
+                    area += (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]);
                     let offset = grid
                         .offset(tile, *mv)
                         .ok_or_else(|| invalid("Origem fora da tela"))?;
@@ -388,7 +532,15 @@ impl NativeDecoder {
             .iter()
             .map(|pixel| u32::from_le_bytes(*pixel) & 0x00ff_ffff)
             .collect();
+        let moved = movement
+            .filter(|_| area >= 4 * 4096 && area == (moved[2] - moved[0]) * (moved[3] - moved[1]))
+            .map(|(x, y)| (moved, -x, -y));
         Ok(ReceivedFrame {
+            damage: (base != 0).then_some(super::Damage {
+                base,
+                bounds: changed,
+                moved,
+            }),
             avc: false,
             frame: Frame {
                 desktop: (grid.width, grid.height),
@@ -432,6 +584,10 @@ mod tests {
         let mut normal = NativeEncoder::default();
         let mut moves = NativeEncoder::default();
         moves.set_copy_tiles(true);
+        let mut fine = NativeEncoder::default();
+        fine.set_copy_tiles(true);
+        fine.set_fine(true);
+        let mut decoded = NativeDecoder::default();
         let mut decoder = NativeDecoder::default();
         for (seq, x, y) in [(1, 171, 119), (2, 197, 136), (3, 169, 105), (4, 470, 256)] {
             let mut old = vec![];
@@ -448,7 +604,16 @@ mod tests {
                 .unwrap();
             assert_eq!(received.frame.sequence, seq);
             assert!(decoder.reference.pixels == pixels);
+            let mut wire = vec![];
+            fine.write(&mut wire, seq, w as u32, h as u32, pixels.clone())
+                .unwrap();
+            read_viewer_frame(&mut wire.as_slice(), &mut decoded)
+                .unwrap()
+                .unwrap();
+            assert!(decoded.reference.pixels == pixels);
             if seq == 2 || seq == 3 {
+                println!("fine {seq}: {} -> {} bytes", new.len(), wire.len());
+                assert!(wire.len() < new.len());
                 println!("drag {seq}: {} -> {} bytes", old.len(), new.len());
                 assert!(new.len() * 2 < old.len());
             } else {

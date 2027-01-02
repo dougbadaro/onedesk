@@ -102,6 +102,22 @@ impl ViewerWindow {
         Ok(())
     }
 
+    pub(super) fn preview(&self, offset: Option<(i32, i32)>) {
+        if let Self::Embedded(window) = self
+            && self.visible()
+            && let Some(packet) = window.frame.borrow().as_deref()
+            && let Ok(mut slot) = window.renderer.try_borrow_mut()
+            && let Some(renderer) = slot.as_mut()
+        {
+            let _ = renderer.present(
+                window.hwnd,
+                &packet.frame,
+                window.enlarge.get(),
+                packet.damage,
+                offset,
+            );
+        }
+    }
     pub(super) fn title(&mut self, title: &str) {
         match self {
             Self::Standalone(window) => window.set_title(title),
@@ -162,7 +178,7 @@ impl Embedded {
                             &painter,
                             hwnd,
                             dc,
-                            pixels.borrow().as_deref().map(|packet| &packet.frame),
+                            pixels.borrow().as_deref(),
                             true,
                             scaling.get(),
                         );
@@ -175,7 +191,7 @@ impl Embedded {
                         draw(
                             hwnd,
                             w as HDC,
-                            pixels.borrow().as_deref().map(|packet| &packet.frame),
+                            pixels.borrow().as_deref().map(|p| &p.frame),
                             true,
                             scaling.get(),
                         );
@@ -267,7 +283,7 @@ impl Embedded {
                     &self.renderer,
                     self.hwnd,
                     dc,
-                    Some(&frame.frame),
+                    Some(frame),
                     resized || different_size,
                     self.enlarge.get(),
                 );
@@ -302,22 +318,25 @@ fn paint_frame(
     renderer: &RefCell<Option<gpu::Renderer>>,
     hwnd: HWND,
     dc: HDC,
-    frame: Option<&Frame>,
+    packet: Option<&ReceivedFrame>,
     clear: bool,
     enlarge: bool,
 ) {
-    if let Some(frame) = frame {
+    if let Some(packet) = packet {
         let Ok(mut slot) = renderer.try_borrow_mut() else {
             return;
         };
         if let Some(gpu) = slot.as_mut() {
-            if gpu.present(hwnd, frame, enlarge).is_ok() {
+            if gpu
+                .present(hwnd, &packet.frame, enlarge, packet.damage, None)
+                .is_ok()
+            {
                 return;
             }
             *slot = None;
         }
     }
-    draw(hwnd, dc, frame, clear, enlarge)
+    draw(hwnd, dc, packet.map(|p| &p.frame), clear, enlarge)
 }
 
 fn draw(hwnd: HWND, dc: HDC, frame: Option<&Frame>, clear: bool, enlarge: bool) {

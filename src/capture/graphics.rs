@@ -56,6 +56,15 @@ pub struct Graphics {
 }
 impl Graphics {
     pub fn new() -> Result<Self> {
+        // The WinRT activation factories cached by windows-rs outlive individual
+        // capture workers. Keep one MTA reference for the process lifetime so
+        // closing the last worker cannot unload them before the next session.
+        static MTA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*MTA
+            .get_or_init(|| unsafe { windows::Win32::System::Com::CoIncrementMTAUsage().is_ok() })
+        {
+            return Err(E_FAIL.into());
+        }
         unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
         let apartment = Apartment;
         if !GraphicsCaptureSession::IsSupported()? {
@@ -182,6 +191,13 @@ impl Drop for Graphics {
 #[test]
 #[ignore = "requires an interactive Windows desktop; no pixels saved or transmitted"]
 fn primary_wgc_smoke() {
+    for _ in 0..2 {
+        std::thread::spawn(capture_once).join().unwrap();
+    }
+}
+
+#[cfg(test)]
+fn capture_once() {
     let mut capture = Graphics::new().unwrap();
     loop {
         if let Some(frame) = capture.next().unwrap() {

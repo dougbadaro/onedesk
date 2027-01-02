@@ -24,6 +24,7 @@ pub(super) struct Renderer {
     size: (u32, u32),
     target: Option<ID2D1RenderTarget>,
     bitmap: Option<ID2D1Bitmap>,
+    sequence: Option<u32>,
 }
 
 impl Renderer {
@@ -68,11 +69,19 @@ impl Renderer {
                 size: (0, 0),
                 target: None,
                 bitmap: None,
+                sequence: None,
             })
         }
     }
 
-    pub(super) fn present(&mut self, hwnd: HWND, frame: &Frame, enlarge: bool) -> Result<()> {
+    pub(super) fn present(
+        &mut self,
+        hwnd: HWND,
+        frame: &Frame,
+        enlarge: bool,
+        damage: Option<onedesk::protocol::Damage>,
+        preview: Option<(i32, i32)>,
+    ) -> Result<()> {
         unsafe {
             let mut rect = windows::Win32::Foundation::RECT::default();
             GetClientRect(windows::Win32::Foundation::HWND(hwnd), &mut rect)?;
@@ -115,6 +124,7 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|b| b.GetPixelSize() != image)
             {
+                self.sequence = None;
                 self.bitmap = Some(target.CreateBitmap(
                     image,
                     None,
@@ -127,7 +137,34 @@ impl Renderer {
                 )?);
             }
             let bitmap = self.bitmap.as_ref().ok_or(E_FAIL)?;
-            bitmap.CopyFromMemory(None, frame.pixels.as_ptr().cast(), image.width * 4)?;
+            if self.sequence != Some(frame.sequence) {
+                // The cached texture may have missed a frame while hidden or resized.
+                if let Some(d) = damage.filter(|d| Some(d.base) == self.sequence) {
+                    let [left, top, right, bottom] = d.bounds;
+                    if left >= right
+                        || top >= bottom
+                        || right > image.width
+                        || bottom > image.height
+                    {
+                        return Err(E_FAIL.into());
+                    }
+                    let rect = D2D_RECT_U {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    let index = top as usize * frame.width + left as usize;
+                    bitmap.CopyFromMemory(
+                        Some(&rect),
+                        frame.pixels[index..].as_ptr().cast(),
+                        image.width * 4,
+                    )?;
+                } else {
+                    bitmap.CopyFromMemory(None, frame.pixels.as_ptr().cast(), image.width * 4)?;
+                }
+                self.sequence = Some(frame.sequence);
+            }
             let (x, y, w, h) = fit((rect.right, rect.bottom), frame.desktop, enlarge);
             let dest = D2D_RECT_F {
                 left: x as f32,
@@ -147,6 +184,32 @@ impl Renderer {
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
+            // Transient local translation only. The confirmed bitmap is never edited.
+            if let Some((dx, dy)) = preview
+                && let Some(([l, t, r, b], _, _)) = damage.and_then(|d| d.moved)
+            {
+                let sx = w as f32 / image.width as f32;
+                let sy = h as f32 / image.height as f32;
+                let src = D2D_RECT_F {
+                    left: l as f32,
+                    top: t as f32,
+                    right: r as f32,
+                    bottom: b as f32,
+                };
+                let predicted = D2D_RECT_F {
+                    left: dest.left + (src.left + dx as f32) * sx,
+                    top: dest.top + (src.top + dy as f32) * sy,
+                    right: dest.left + (src.right + dx as f32) * sx,
+                    bottom: dest.top + (src.bottom + dy as f32) * sy,
+                };
+                target.DrawBitmap(
+                    bitmap,
+                    Some(&predicted),
+                    1.,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    Some(&src),
+                );
+            }
             target.EndDraw(None, None)?;
             self.chain.Present(0, DXGI_PRESENT(0)).ok()
         }
@@ -184,7 +247,20 @@ fn flip_smoke() {
                 desktop: (640, 360),
                 pixels: vec![0x00336699; width * 180],
             };
-            renderer.present(hwnd, &frame, false).unwrap();
+            renderer.present(hwnd, &frame, false, None, None).unwrap();
+            let mut next = frame;
+            next.sequence = 2;
+            let damage = onedesk::protocol::Damage {
+                base: 1,
+                bounds: [8, 8, 120, 130],
+                moved: Some(([8, 8, 120, 130], 4, 2)),
+            };
+            renderer
+                .present(hwnd, &next, false, Some(damage), None)
+                .unwrap();
+            renderer
+                .present(hwnd, &next, false, Some(damage), Some((4, 2)))
+                .unwrap();
         }
         drop(renderer);
         DestroyWindow(hwnd);
