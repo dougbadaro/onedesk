@@ -58,6 +58,7 @@ pub(super) struct Pipeline {
     pub(super) byte_limit: usize,
     pub(super) inflight: usize,
     waiting: std::collections::VecDeque<Instant>,
+    last_payload: usize,
 }
 
 impl Pipeline {
@@ -86,6 +87,7 @@ impl Pipeline {
             byte_limit: 128 * 1024,
             inflight: 0,
             waiting: Default::default(),
+            last_payload: 0,
             rtt: None,
         }
     }
@@ -146,12 +148,16 @@ impl Pipeline {
 
     fn blocked(&self) -> bool {
         self.pending >= self.limit
-            || self.inflight >= self.byte_limit
+            // Reserve space for the next update before encoding. If the last
+            // drag packet nearly filled the route window, coalesce at capture
+            // instead of stacking another large reliable delta behind it.
+            || (self.pending!=0 && self.inflight.saturating_add(self.last_payload)>=self.byte_limit)
             || self.waiting.front().is_some_and(|t| {
                 t.elapsed() > self.rtt.unwrap_or_default() + Duration::from_millis(16)
             })
     }
     fn track(&mut self, frame: SentFrame) -> io::Result<()> {
+        self.last_payload = frame.bytes;
         self.inflight += frame.bytes;
         self.waiting.push_back(frame.captured);
         self.sent.send(frame).map_err(|_| closed())?;
@@ -237,7 +243,7 @@ mod tests {
         let (mut pipeline, incoming) = controlled_reader();
         pipeline.limit = 3;
         let mut f = frame(1);
-        f.bytes = pipeline.byte_limit;
+        f.bytes = pipeline.byte_limit / 2 + 1;
         pipeline.track(f).unwrap();
         assert!(pipeline.blocked());
         incoming.send(1u32.to_be_bytes()).unwrap();

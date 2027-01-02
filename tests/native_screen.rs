@@ -195,3 +195,64 @@ fn android_surface_requires_a_matching_desktop_and_resets_delta_reference() {
     enc.write(&mut bytes, 4, 256, 256, pixels).unwrap().unwrap();
     assert!(read(&bytes, &mut decoder).unwrap().unwrap().native_full);
 }
+
+#[test]
+fn rapid_drag_reversals_keep_pixels_and_reduce_traffic() {
+    let (w, h) = (960usize, 540usize);
+    let mut window = vec![0u8; 480 * 320 * 4];
+    let mut seed = 177u32;
+    for pixel in window.as_chunks_mut::<4>().0 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *pixel = seed.to_le_bytes();
+    }
+    let mut encoders = [
+        protocol::AdaptiveEncoder::default(),
+        protocol::AdaptiveEncoder::default(),
+    ];
+    for e in &mut encoders {
+        e.set_copy_tiles(true);
+        e.set_fine(true);
+        e.set_lossless_only(true);
+        e.feedback(std::time::Duration::from_millis(115));
+    }
+    let mut totals = [0usize; 2];
+    let mut decoder = NativeDecoder::default();
+    for i in 0..120 {
+        let x = [28, 51, 275, 300, 62, 305, 102, 93, 415, 220][i % 10];
+        let y = 20 + i * 13 % 140;
+        let mut pixels = vec![0; w * h * 4];
+        for (r, row) in window.as_chunks::<{ 480 * 4 }>().0.iter().enumerate() {
+            let start = ((y + r) * w + x) * 4;
+            pixels[start..start + row.len()].copy_from_slice(row);
+        }
+        encoders[1].set_pointer(Some((
+            ((x + 95) * 65536 / w) as u16,
+            ((y + 27) * 65536 / h) as u16,
+        )));
+        for (k, e) in encoders.iter_mut().enumerate() {
+            let mut packet = Vec::new();
+            e.write(
+                &mut packet,
+                i as u32 + 1,
+                w as u32,
+                h as u32,
+                pixels.clone(),
+            )
+            .unwrap()
+            .unwrap();
+            totals[k] += packet.len();
+            if k == 1 {
+                let frame = protocol::read_viewer_frame(&mut packet.as_slice(), &mut decoder)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(frame.frame.sequence, i as u32 + 1);
+                assert!(frame.frame.pixels == rgb(&pixels));
+            }
+        }
+    }
+    println!(
+        "120 frames, baseline {} B, cursor hint {} B",
+        totals[0], totals[1]
+    );
+    assert!(totals[1] < totals[0]);
+}

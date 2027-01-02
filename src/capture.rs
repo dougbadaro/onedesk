@@ -73,6 +73,7 @@ impl LatestCapture {
                 };
                 let mut last_capture = None;
                 let mut last_attempt = None::<Instant>;
+                let mut acquiring = None;
                 loop {
                     if state.lock().unwrap().stopped {
                         return;
@@ -83,19 +84,36 @@ impl LatestCapture {
                         && let Some(kind) = choose(last_capture, capture.backend())
                     {
                         last_attempt = Some(Instant::now());
-                        let next = if kind == 0 {
-                            DesktopCapture::duplicate("WGC: timeout")
+                        if kind == capture.backend() {
+                            if let DesktopCapture::Gdi(_, retry) = &mut capture {
+                                *retry = None;
+                            }
                         } else {
-                            DesktopCapture::for_backend(kind)
-                        };
-                        if let Ok(next) = next {
-                            last_capture = None;
-                            capture = next;
+                            let next = if kind == 0 {
+                                DesktopCapture::duplicate("WGC: timeout")
+                            } else {
+                                DesktopCapture::for_backend(kind)
+                            };
+                            match next {
+                                Ok(next) => {
+                                    last_capture = None;
+                                    acquiring = None;
+                                    capture = next;
+                                }
+                                Err(err) => {
+                                    log_capture(&format!("Teste {kind} indisponível: {err:?}"))
+                                }
+                            }
                         }
                     }
-                    let capture_start = Instant::now();
+                    let capture_start = *acquiring.get_or_insert_with(Instant::now);
                     let frame = match capture.frame() {
-                        Ok(None) => continue,
+                        Ok(None) => {
+                            if !capture.pending() {
+                                acquiring = None;
+                            }
+                            continue;
+                        }
                         Ok(Some(frame)) => Ok(Captured {
                             frame,
                             at: Instant::now(),
@@ -104,6 +122,7 @@ impl LatestCapture {
                         }),
                         Err(error) => Err(error),
                     };
+                    acquiring = None;
                     last_capture = frame.as_ref().ok().map(|f| f.at);
                     let failed = frame.is_err();
                     state.lock().unwrap().latest = Some(frame);
@@ -146,10 +165,40 @@ pub enum DesktopCapture {
         first_frame_deadline: Option<Instant>,
     },
     Graphics(Box<graphics::Graphics>),
-    Gdi(GdiCapture, Instant),
+    Gdi(GdiCapture, Option<Instant>),
 }
 
+fn log_capture(transition: &str) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let directory = PathBuf::from(local)
+            .join("OneDesk.DougBadaro-data")
+            .join("diagnosticos");
+        if std::fs::create_dir_all(&directory).is_ok()
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("OneDesk-captura.log"))
+        {
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            let _ = writeln!(
+                file,
+                "{timestamp} v{} {transition}",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+    }
+}
 impl DesktopCapture {
+    fn pending(&self) -> bool {
+        match self {
+            Self::Graphics(g) => g.read.pending(),
+            Self::Dxgi { capture, .. } => capture.read.pending(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn for_backend(kind: u32) -> io::Result<Self> {
         match kind {
             1 => Ok(Self::Dxgi {
@@ -159,10 +208,7 @@ impl DesktopCapture {
             3 => Ok(Self::Graphics(Box::new(
                 graphics::Graphics::new().map_err(io::Error::other)?,
             ))),
-            _ => Ok(Self::Gdi(
-                GdiCapture::new()?,
-                Instant::now() + Duration::from_secs(60),
-            )),
+            _ => Ok(Self::Gdi(GdiCapture::new()?, None)),
         }
     }
 
@@ -217,8 +263,8 @@ impl DesktopCapture {
                 }
             },
             Self::Gdi(capture, retry) => {
-                if Instant::now() >= *retry {
-                    *retry = Instant::now() + Duration::from_secs(10);
+                if retry.is_some_and(|t| Instant::now() >= t) {
+                    *retry = Some(Instant::now() + Duration::from_secs(10));
                     if let Ok(next) = desktop::Desktop::new() {
                         *self = Self::Dxgi {
                             capture: Box::new(next),
@@ -234,31 +280,15 @@ impl DesktopCapture {
 
     fn fallback(reason: impl std::fmt::Debug) -> io::Result<Self> {
         let transition = format!("Captura → GDI: {reason:?}");
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let directory = PathBuf::from(local)
-                .join("OneDesk.DougBadaro-data")
-                .join("diagnosticos");
-            if std::fs::create_dir_all(&directory).is_ok()
-                && let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(directory.join("OneDesk-captura.log"))
-            {
-                let timestamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs());
-                let _ = writeln!(
-                    file,
-                    "{timestamp} v{} {transition}",
-                    env!("CARGO_PKG_VERSION")
-                );
-            }
-        }
+        log_capture(&transition);
         let capture = GdiCapture::new().map_err(|error| {
             io::Error::other(format!("O Windows não disponibilizou um monitor para captura. Mantenha o monitor ativo e a sessão desbloqueada. DXGI: {reason:?}. GDI: {error}"))
         })?;
         println!("Captura de compatibilidade GDI ativa ({transition}).");
-        Ok(Self::Gdi(capture, Instant::now() + Duration::from_secs(10)))
+        Ok(Self::Gdi(
+            capture,
+            Some(Instant::now() + Duration::from_secs(10)),
+        ))
     }
 }
 
@@ -367,7 +397,12 @@ impl GdiCapture {
 
     fn frame(&mut self) -> io::Result<CapturedFrame> {
         let now = Instant::now();
-        std::thread::sleep(self.next_frame.saturating_duration_since(now));
+        // HostProbe unparks this worker on input. Never wait out the idle
+        // pacing interval while a click, keystroke or drag is pending.
+        let remaining = self.next_frame.saturating_duration_since(now);
+        if !remaining.is_zero() {
+            std::thread::park_timeout(remaining);
+        }
         self.next_frame = Instant::now() + Duration::from_micros(8_333);
         // GdiFlush completes the draw before the CPU reads the DIB's 32-bit pixels.
         let pixels = unsafe {

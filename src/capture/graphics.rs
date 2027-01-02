@@ -1,7 +1,7 @@
 //! Event-driven capture of the primary monitor.
 use super::{
     CapturedFrame,
-    desktop::{readback, staging_texture},
+    desktop::{Readback, staging_texture},
 };
 use std::{
     sync::{
@@ -41,6 +41,7 @@ impl Drop for Apartment {
 }
 
 pub struct Graphics {
+    pub(super) read: Readback,
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -122,6 +123,7 @@ impl Graphics {
             Ok(())
         }))?;
         let result = Self {
+            read: Readback::default(),
             item,
             pool,
             session,
@@ -140,6 +142,14 @@ impl Graphics {
     }
 
     pub fn next(&mut self) -> Result<Option<CapturedFrame>> {
+        if self.read.pending() {
+            return self.read.poll(
+                &self.context,
+                &self.staging,
+                self.size.Width as u32,
+                self.size.Height as u32,
+            );
+        }
         if self.closed.load(Ordering::Acquire) || self.deadline.is_some_and(|t| Instant::now() >= t)
         {
             return Err(E_FAIL.into());
@@ -169,7 +179,7 @@ impl Graphics {
         }
         frame.Close()?;
         self.deadline = None;
-        readback(
+        self.read.poll(
             &self.context,
             &self.staging,
             self.size.Width as u32,

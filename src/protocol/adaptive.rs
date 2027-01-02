@@ -12,6 +12,8 @@ pub struct AdaptiveEncoder {
     lossless: NativeEncoder,
     preview: Option<(u32, u32, Vec<u8>, Instant)>,
     delay_us: u64,
+    deferred: Option<(u32, u32, Vec<u8>)>,
+    dragging: bool,
     lossless_only: bool,
     #[cfg(windows)]
     hardware: bool,
@@ -27,10 +29,14 @@ impl AdaptiveEncoder {
         self.hardware = value;
         self.preload = true;
     }
+    pub fn set_pointer(&mut self, point: Option<(u16, u16)>) {
+        self.lossless.3 = point;
+    }
     pub fn set_fine(&mut self, enabled: bool) {
         self.lossless.set_fine(enabled);
     }
     pub fn set_copy_tiles(&mut self, enabled: bool) {
+        self.dragging = enabled;
         self.lossless.set_copy_tiles(enabled);
     }
     pub fn set_lossless_only(&mut self, value: bool) {
@@ -52,6 +58,7 @@ impl AdaptiveEncoder {
     }
 
     pub fn reset(&mut self) {
+        self.deferred = None;
         self.preview = None;
         self.candidate = None;
         self.lossless.reset();
@@ -59,6 +66,9 @@ impl AdaptiveEncoder {
 
     // A static desktop may never produce another DXGI update. Refresh on idle too.
     pub fn refresh(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        if self.deferred.is_some() {
+            return self.deferred.take();
+        }
         if self.preview.as_ref()?.3.elapsed() < SETTLE {
             return None;
         }
@@ -71,13 +81,39 @@ impl AdaptiveEncoder {
         sequence: u32,
         width: u32,
         height: u32,
-        pixels: Vec<u8>,
+        mut pixels: Vec<u8>,
     ) -> io::Result<Option<Duration>> {
         #[cfg(windows)]
         if !self.lossless_only && self.preload {
             self.avc.prepare(width, height, self.delay_us);
         }
         let start = Instant::now();
+        // Prioritize a small lossless response to a click/scroll under pressure.
+        // Never cut a moving window in half. Complete the desktop on the next
+        // update, or from the deferred snapshot if the source goes idle.
+        let finishing = self.deferred.take().is_some();
+        if !finishing
+            && !self.dragging
+            && self.lossless_only
+            && self.delay_us > 25000
+            && let Some((x, y)) = self.lossless.3
+            && let Some(old) = self.lossless.reference(width, height)
+            && old.len() == pixels.len()
+            && widespread(old, &pixels, width, height)
+        {
+            let (w, h) = (width as usize, height as usize);
+            let (cx, cy) = (x as usize * w / 65536, y as usize * h / 65536);
+            let mut region = old.to_vec();
+            let mut changed = false;
+            for row in cy.saturating_sub(64)..(cy + 64).min(h) {
+                let r = (row * w + cx.saturating_sub(96)) * 4..(row * w + (cx + 96).min(w)) * 4;
+                changed |= region[r.clone()] != pixels[r.clone()];
+                region[r.clone()].copy_from_slice(&pixels[r]);
+            }
+            if changed {
+                self.deferred = Some((width, height, std::mem::replace(&mut pixels, region)));
+            }
+        }
         let old = match &self.preview {
             Some((w, h, p, _)) if (*w, *h) == (width, height) => Some(p.as_slice()),
             _ => self.lossless.reference(width, height),
@@ -165,6 +201,45 @@ fn widespread(a: &[u8], b: &[u8], width: u32, height: u32) -> bool {
 mod tests {
     use super::*;
     use crate::protocol::{NativeDecoder, read_viewer_frame};
+    #[test]
+    fn urgent_region_is_completed_on_idle_and_never_splits_a_drag() {
+        for drag in [false, true] {
+            let mut enc = AdaptiveEncoder::default();
+            enc.set_fine(true);
+            enc.set_lossless_only(true);
+            enc.set_copy_tiles(drag);
+            enc.set_pointer(Some((32768, 32768)));
+            enc.feedback(Duration::from_millis(95));
+            let mut dec = NativeDecoder::default();
+            for seq in 1..=2 {
+                let mut wire = Vec::new();
+                enc.write(&mut wire, seq, 640, 360, vec![seq as u8; 640 * 360 * 4])
+                    .unwrap()
+                    .unwrap();
+                let frame = read_viewer_frame(&mut wire.as_slice(), &mut dec)
+                    .unwrap()
+                    .unwrap()
+                    .frame;
+                if seq == 2 {
+                    assert_eq!(frame.pixels[180 * 640 + 320] & 255, 2);
+                    assert_eq!(frame.pixels[0] & 255, if drag { 2 } else { 1 });
+                }
+            }
+            if drag {
+                assert!(enc.refresh().is_none());
+                continue;
+            }
+            let (w, h, p) = enc.refresh().unwrap();
+            enc.set_pointer(None);
+            let mut wire = Vec::new();
+            enc.write(&mut wire, 3, w, h, p).unwrap().unwrap();
+            let frame = read_viewer_frame(&mut wire.as_slice(), &mut dec)
+                .unwrap()
+                .unwrap()
+                .frame;
+            assert!(frame.pixels.iter().all(|p| p & 255 == 2));
+        }
+    }
     #[test]
     fn legacy_viewer_keeps_native_frames() {
         let mut enc = AdaptiveEncoder::default();

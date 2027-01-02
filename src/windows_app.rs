@@ -421,6 +421,7 @@ fn share_session<W: Write>(
     signals: Option<probe::HostProbe>,
     mut observe_capture: impl FnMut(&CapturedFrame, u32, u32, Instant) -> (bool, bool),
 ) -> ShareEnd {
+    let pointer = signals.clone();
     let capture = match LatestCapture::start(move |last, kind| {
         signals.as_ref().and_then(|p| {
             if let Some(at) = last {
@@ -507,6 +508,11 @@ fn share_session<W: Write>(
                     native.set_lossless_only(interacting || !profile.adaptive());
                     native.set_copy_tiles(dragging && profile.copy_tiles());
                     native.set_fine(profile.fine());
+                    native.set_pointer(if backend != 0 && interacting && profile.fine() {
+                        pointer.as_ref().and_then(|p| p.pointer())
+                    } else {
+                        None
+                    });
                     native.set_hardware(profile.hardware());
                     native.write(
                         &mut meter,
@@ -628,7 +634,7 @@ fn drag_delta(
     if x < l as i32 - 64 || x > r as i32 + 64 || y < t as i32 - 64 || y > b as i32 + 64 {
         return None;
     }
-    let (dx, dy) = ((nx - x).clamp(-24, 24), (ny - y).clamp(-24, 24));
+    let (dx, dy) = ((nx - x).clamp(-36, 36), (ny - y).clamp(-36, 36));
     (dx * vx as i32 + dy * vy as i32 > 0).then_some((dx, dy))
 }
 
@@ -640,7 +646,7 @@ fn preview_requires_a_nearby_drag_in_the_confirmed_direction() {
         moved: Some(([100, 100, 300, 300], 12, 0)),
     });
     let p = Some((150, 150));
-    assert_eq!(drag_delta(d, p, Some((190, 150))), Some((24, 0)));
+    assert_eq!(drag_delta(d, p, Some((190, 150))), Some((36, 0)));
     assert_eq!(drag_delta(d, p, Some((130, 150))), None);
     assert_eq!(drag_delta(d, Some((0, 0)), p), None);
     assert_eq!(drag_delta(d, p, None), None);
@@ -932,7 +938,7 @@ fn display(
                 }
                 let delta = if animation
                     && report.is_none()
-                    && confirmed.elapsed() < Duration::from_millis(45)
+                    && confirmed.elapsed() < Duration::from_millis(72)
                 {
                     drag_delta(displayed.damage, anchor, pointer)
                 } else {

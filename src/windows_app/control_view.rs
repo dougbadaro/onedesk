@@ -45,7 +45,6 @@ pub(super) struct Viewer {
     hook: Hook,
     session: Option<Session>,
     label: &'static str,
-    automatic_flag: u8,
     next: u32,
     probes: VecDeque<Probe>,
 }
@@ -124,7 +123,6 @@ impl Viewer {
             session: None,
             label: "F6 Ativar controle",
             next: 0,
-            automatic_flag: super::probe::AUTO,
             probes: VecDeque::new(),
         };
         viewer.toggle();
@@ -248,8 +246,7 @@ impl Viewer {
                 && self.probes.is_empty()
                 && let Some(session) = &self.session
             {
-                let flag = self.automatic_flag;
-                self.automatic_flag = flag.wrapping_add(1).max(super::probe::AUTO);
+                let flag = test.flag();
                 let id = super::probe::auto_id(flag);
                 let at = Instant::now();
                 session

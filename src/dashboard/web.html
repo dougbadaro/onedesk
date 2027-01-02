@@ -125,7 +125,7 @@
   </form>
   <div class="session-tools" id="session-tools" hidden>
     <span id="remote-address" role="status"></span>
-    <button type="button" data-action="measure" id="measure" title="Mostra um marcador no computador remoto e mede 30 respostas visuais">Medir atraso</button>
+    <button type="button" data-action="measure" id="measure" title="Mostra um marcador no computador remoto e mede 60 respostas visuais após calibrar a captura">Medir atraso</button>
     <button type="button" data-action="scale" id="scale">Tamanho original</button>
     <button type="button" data-action="control" id="control" aria-label="Pausar ou retomar o controle remoto">Controle remoto</button>
   </div>
@@ -244,7 +244,7 @@
       setText('remote-address', result || state.address || 'Computador remoto');
       get('remote-address').title = result;
       get('measure').disabled = !state.controlActive;
-      setText('measure', /^(Aquecendo|Medindo)/.test(result) ? 'Cancelar teste' : 'Medir atraso');
+      setText('measure', /^(Aquecendo|Calibrando|Medindo)/.test(result) ? 'Cancelar teste' : 'Medir atraso');
       setText('scale', state.enlarged ? 'Ajustar à janela' : 'Tamanho original');
       get('scale').disabled = !state.connected;
       get('control').disabled = !state.connected;

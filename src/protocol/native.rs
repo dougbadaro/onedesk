@@ -202,7 +202,13 @@ impl Reference {
 }
 
 #[derive(Default)]
-pub struct NativeEncoder(Reference, bool, bool);
+pub struct NativeEncoder(
+    Reference,
+    bool,
+    bool,
+    pub(super) Option<(u16, u16)>,
+    Option<(u16, u16)>,
+);
 
 impl NativeEncoder {
     pub(super) fn set_fine(&mut self, enabled: bool) {
@@ -241,25 +247,58 @@ impl NativeEncoder {
         let base = if self.0.matches(width, height) {
             let mut motion = None;
             if self.1 {
+                // A drag can move farther than the bounded motion search during a
+                // network stall. Treat cursor displacement only as a hint, then
+                // verify every copied tile against the actual previous pixels.
+                if let Some(((ax, ay), (bx, by))) = self.4.zip(self.3) {
+                    let dx = ((ax as i64 - bx as i64) * width as i64 / 65536) as i16;
+                    let dy = ((ay as i64 - by as i64) * height as i64 / 65536) as i16;
+                    let cx = (bx as usize * grid.width / 65536) / TILE;
+                    let cy = (by as usize * grid.height / 65536) / TILE;
+                    'hint: for row in cy.saturating_sub(1)..=(cy + 4).min((grid.height - 1) / TILE)
+                    {
+                        for col in cx.saturating_sub(3)..=(cx + 3).min(grid.columns - 1) {
+                            let tile = row * grid.columns + col;
+                            if grid.identical(tile, 0, &self.0.pixels, &pixels) {
+                                continue;
+                            }
+                            for vx in [dx, dx - 1, dx + 1] {
+                                for vy in [dy, dy - 1, dy + 1] {
+                                    if let Some(offset) = grid.offset(tile, (vx, vy))
+                                        && grid.identical(tile, offset, &self.0.pixels, &pixels)
+                                    {
+                                        motion = Some((vx, vy));
+                                        break 'hint;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut budget = 6;
                 // Sample from the interior first. The top row of a moved window
                 // often mixes the stationary background and the moving title bar.
                 for index in 0..grid.count() {
+                    if motion.is_some() {
+                        break;
+                    }
                     let row = (grid.count() / 2 / grid.columns + index / grid.columns)
                         % (grid.count() / grid.columns);
                     let tile = row * grid.columns + (grid.columns / 2 + index) % grid.columns;
                     if let Some((dx, dy)) = grid.motion(tile, &self.0.pixels, &pixels, &mut budget)
                     {
                         motion = Some((dx, dy));
-                        patch.extend_from_slice(&MOTION.to_be_bytes());
-                        patch.extend_from_slice(&dx.to_be_bytes());
-                        patch.extend_from_slice(&dy.to_be_bytes());
                         break;
                     }
                     if budget == 0 {
                         break;
                     }
                 }
+            }
+            if let Some((dx, dy)) = motion {
+                patch.extend_from_slice(&MOTION.to_be_bytes());
+                patch.extend_from_slice(&dx.to_be_bytes());
+                patch.extend_from_slice(&dy.to_be_bytes());
             }
             for tile in 0..grid.count() {
                 if grid
@@ -318,6 +357,7 @@ impl NativeEncoder {
         let preparation = started.elapsed();
         writer.write_all(&packet)?;
         writer.flush()?;
+        self.4 = self.3;
         self.0 = Reference {
             dimensions: (width, height),
             sequence,
@@ -604,6 +644,10 @@ mod tests {
                 .unwrap();
             assert_eq!(received.frame.sequence, seq);
             assert!(decoder.reference.pixels == pixels);
+            fine.3 = Some((
+                ((x + 100) * 65536 / w) as u16,
+                ((y + 30) * 65536 / h) as u16,
+            ));
             let mut wire = vec![];
             fine.write(&mut wire, seq, w as u32, h as u32, pixels.clone())
                 .unwrap();
@@ -611,6 +655,9 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(decoded.reference.pixels == pixels);
+            if seq == 4 {
+                assert!(wire.len() < new.len());
+            }
             if seq == 2 || seq == 3 {
                 println!("fine {seq}: {} -> {} bytes", new.len(), wire.len());
                 assert!(wire.len() < new.len());

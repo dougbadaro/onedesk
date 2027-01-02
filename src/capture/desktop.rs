@@ -19,6 +19,7 @@ pub struct Desktop {
     width: u32,
     height: u32,
     initialized: bool,
+    pub(super) read: Readback,
 }
 
 impl Desktop {
@@ -36,6 +37,14 @@ impl Desktop {
                     if output.GetDesc()?.Monitor != primary {
                         continue;
                     }
+                    let desc = adapter.GetDesc1()?;
+                    let name = String::from_utf16_lossy(&desc.Description);
+                    super::log_capture(&format!(
+                        "DXGI adaptador {} PCI {:04x}:{:04x}",
+                        name.trim_end_matches(char::from(0)),
+                        desc.VendorId,
+                        desc.DeviceId
+                    ));
                     let mut device = None;
                     let mut context = None;
                     D3D11CreateDevice(
@@ -50,7 +59,12 @@ impl Desktop {
                         Some(&mut context),
                     )?;
                     let device = device.ok_or(E_FAIL)?;
-                    let duplication = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?;
+                    let duplication = output
+                        .cast::<IDXGIOutput1>()?
+                        .DuplicateOutput(&device)
+                        .inspect_err(|e| {
+                            super::log_capture(&format!("DXGI DuplicateOutput: {e:?}"))
+                        })?;
                     let d = duplication.GetDesc();
                     let (width, height) = (d.ModeDesc.Width, d.ModeDesc.Height);
                     if d.Rotation != DXGI_MODE_ROTATION_IDENTITY
@@ -59,6 +73,10 @@ impl Desktop {
                         || height == 0
                         || width.saturating_mul(height) > 4096 * 2160
                     {
+                        super::log_capture(&format!(
+                            "DXGI formato {:?} rotação {:?} {}x{}",
+                            d.ModeDesc.Format, d.Rotation, width, height
+                        ));
                         return Err(E_FAIL.into());
                     }
                     let staging = staging_texture(&device, width, height)?;
@@ -69,6 +87,10 @@ impl Desktop {
                         width,
                         height,
                         initialized: false,
+                        read: Readback {
+                            areas: Vec::with_capacity(128),
+                            ..Default::default()
+                        },
                     });
                 }
             }
@@ -77,6 +99,11 @@ impl Desktop {
     }
 
     pub fn next(&mut self) -> Result<Option<CapturedFrame>> {
+        if self.read.pending() {
+            return self
+                .read
+                .poll(&self.context, &self.staging, self.width, self.height);
+        }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         unsafe {
@@ -104,16 +131,19 @@ impl Desktop {
             if !changed {
                 return Ok(None);
             }
-            let result = readback(&self.context, &self.staging, self.width, self.height)?;
+            let result = self
+                .read
+                .poll(&self.context, &self.staging, self.width, self.height)?;
             self.initialized = true;
             Ok(result)
         }
     }
 
-    fn copy(&self, texture: &ID3D11Texture2D) {
+    fn copy(&mut self, texture: &ID3D11Texture2D) {
         // Always advance the persistent staging image, even when the sender skips frames.
         // Copy destinations from the final DXGI texture, so overlapping moves are safe.
         unsafe {
+            self.read.areas.clear();
             let mut dirty = [windows::Win32::Foundation::RECT::default(); 64];
             let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); 32];
             let (mut a, mut b) = (0, 0);
@@ -147,6 +177,16 @@ impl Desktop {
                         front: 0,
                         back: 1,
                     };
+                    if area.right > self.width
+                        || area.bottom > self.height
+                        || area.left >= area.right
+                        || area.top >= area.bottom
+                    {
+                        self.read.areas.clear();
+                        self.context.CopyResource(&self.staging, texture);
+                        return;
+                    }
+                    self.read.areas.push(area);
                     self.context.CopySubresourceRegion(
                         &self.staging,
                         0,
@@ -194,36 +234,104 @@ pub(super) fn staging_texture(
         Ok(staging.ok_or(E_FAIL)?)
     }
 }
-pub(super) fn readback(
-    context: &ID3D11DeviceContext,
-    staging: &ID3D11Texture2D,
-    width: u32,
-    height: u32,
-) -> Result<Option<CapturedFrame>> {
-    unsafe {
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        let pitch = map.RowPitch as usize;
-        let row = width as usize * 4;
-        let mut pixels = Vec::with_capacity(row * height as usize);
-        if !map.pData.is_null() && pitch >= row {
-            for y in 0..height as usize {
-                pixels.extend_from_slice(std::slice::from_raw_parts(
-                    map.pData.cast::<u8>().add(y * pitch),
-                    row,
-                ));
+// One in-flight GPU transfer. Poll on the capture worker so shutdown and
+// backend changes remain responsive without queueing an extra video frame.
+#[derive(Default)]
+pub(super) struct Readback {
+    started: Option<std::time::Instant>,
+    areas: Vec<D3D11_BOX>,
+    cache: Vec<u8>,
+}
+impl Readback {
+    pub(super) fn pending(&self) -> bool {
+        self.started.is_some()
+    }
+    pub(super) fn poll(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        staging: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<CapturedFrame>> {
+        unsafe {
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            if let Err(err) = context.Map(
+                staging,
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut map),
+            ) {
+                if err.code() != DXGI_ERROR_WAS_STILL_DRAWING {
+                    return Err(err);
+                }
+                if self.started.is_none() {
+                    context.Flush();
+                }
+                let elapsed = self
+                    .started
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed();
+                if elapsed.as_secs() >= 1 {
+                    return Err(err);
+                }
+                if elapsed.as_micros() < 500 {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                return Ok(None);
             }
+            self.started = None;
+            let pitch = map.RowPitch as usize;
+            let row = width as usize * 4;
+            let len = row * height as usize;
+            if map.pData.is_null() || pitch < row {
+                context.Unmap(staging, 0);
+                return Err(E_FAIL.into());
+            }
+            // Update the persistent CPU mirror only from valid DXGI damage.
+            // WGC has no rect metadata here, so use a single contiguous copy.
+            let mut full = Vec::new();
+            let partial = !self.areas.is_empty() && self.cache.len() == len;
+            if partial {
+                for r in &self.areas {
+                    let x = r.left as usize * 4;
+                    let n = (r.right - r.left) as usize * 4;
+                    for y in r.top as usize..r.bottom as usize {
+                        std::ptr::copy_nonoverlapping(
+                            map.pData.cast::<u8>().add(y * pitch + x),
+                            self.cache.as_mut_ptr().add(y * row + x),
+                            n,
+                        );
+                    }
+                }
+            } else if pitch == row {
+                full = std::slice::from_raw_parts(map.pData.cast::<u8>(), len).to_vec();
+            } else {
+                full.reserve(len);
+                for y in 0..height as usize {
+                    full.extend_from_slice(std::slice::from_raw_parts(
+                        map.pData.cast::<u8>().add(y * pitch),
+                        row,
+                    ));
+                }
+            }
+            context.Unmap(staging, 0);
+            let pixels = if partial {
+                self.cache.clone()
+            } else {
+                if self.areas.capacity() > 0 {
+                    self.cache.clone_from(&full);
+                }
+                full
+            };
+            Ok(Some(CapturedFrame {
+                pixels,
+                width,
+                height,
+            }))
         }
-        context.Unmap(staging, 0);
-        if pixels.is_empty() {
-            return Err(E_FAIL.into());
-        }
-
-        Ok(Some(CapturedFrame {
-            pixels,
-            width,
-            height,
-        }))
     }
 }
 
@@ -232,7 +340,8 @@ pub(super) fn readback(
 #[ignore = "requires a live Windows desktop; no screen data saved or transmitted"]
 fn primary_dxgi_smoke() {
     let mut capture = Desktop::new().unwrap();
-    for _ in 0..120 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(2) {
         if let Some(frame) = capture.next().unwrap() {
             assert_eq!(
                 frame.pixels.len(),

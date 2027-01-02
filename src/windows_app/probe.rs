@@ -9,6 +9,7 @@ pub(super) const SECOND_COLOR: u32 = 0xc22f76;
 #[derive(Clone, Default)]
 pub(super) struct HostProbe {
     pending: Arc<Mutex<Option<Click>>>,
+    worker: Arc<std::sync::OnceLock<std::thread::Thread>>,
     interaction: Arc<Mutex<Interaction>>,
     tuning: Arc<Mutex<Tuning>>,
 }
@@ -18,48 +19,79 @@ struct Interaction {
     last: Option<Instant>,
     waiting: Option<Instant>,
     held: bool,
+    point: Option<(u16, u16)>,
 }
+
+// Reserve a range of the existing marker protocol. Legacy sessions still
+// recognize each color without interpreting the calibration phases.
+pub(super) const START: u8 = 128;
+pub(super) const TRIALS: [u32; 3] = [3, 1, 2];
+pub(super) const BLOCK: usize = 8;
+pub(super) const FIRST: usize = 3;
+pub(super) const PICK: usize = FIRST + BLOCK * TRIALS.len();
+pub(super) const WARMUP: usize = PICK + 3;
 
 #[derive(Default)]
 struct Tuning {
     samples: [Vec<u64>; 3],
-    next: Option<(u32, u32)>,
-    settled: bool,
+    next: Option<u32>,
+    trial: Option<u32>,
     paint: Option<(u32, u64)>,
+    calibrating: bool,
 }
 
 impl Tuning {
-    fn record(&mut self, kind: u32, us: u64) {
-        if self.settled || !(1..=3).contains(&kind) || self.next.is_some() {
+    fn step(&mut self, flag: u8) {
+        let Some(i) = flag.checked_sub(START).map(usize::from) else {
+            return;
+        };
+        if i == 0 {
+            *self = Self {
+                calibrating: true,
+                ..Default::default()
+            };
+        }
+        if !self.calibrating {
             return;
         }
-        let samples = &mut self.samples[kind as usize - 1];
-        if samples.len() >= 6 {
-            return;
-        }
-        samples.push(us);
-        if samples.len() < 6 {
-            return;
-        }
-        samples.sort_unstable();
-        // One slow sample (e.g. during initialization) must not force a switch.
-        let slow = samples[3] > 30000 || samples[4] > 55000;
-        if slow && kind != 2 {
-            self.next = Some((kind, if kind == 3 { 1 } else { 2 }));
-        } else {
-            let score = |s: &Vec<u64>| s[3] * 2 + s[4];
-            let current = score(samples);
-            self.settled = true;
-            if let Some((i, _)) = self
-                .samples
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.len() >= 6 && score(s) + 15000 < current)
-                .min_by_key(|(_, s)| score(s))
-            {
-                self.next = Some((kind, i as u32 + 1));
+        if i == PICK {
+            self.next = self.best();
+            self.trial = None;
+            self.calibrating = false;
+        } else if (FIRST..PICK).contains(&i) {
+            let kind = TRIALS[(i - FIRST) / BLOCK];
+            match (i - FIRST) % BLOCK {
+                0 => {
+                    self.trial = None;
+                    self.next = Some(kind);
+                }
+                2 => self.trial = Some(kind),
+                _ => {}
             }
         }
+    }
+    fn record(&mut self, kind: u32, us: u64) {
+        if self.trial == Some(kind) && (1..=3).contains(&kind) {
+            let v = &mut self.samples[kind as usize - 1];
+            if v.len() < 6 {
+                v.push(us);
+            }
+        }
+    }
+    fn best(&self) -> Option<u32> {
+        TRIALS
+            .into_iter()
+            .filter_map(|k| {
+                let mut v = self.samples[k as usize - 1].clone();
+                if v.len() < 4 {
+                    return None;
+                }
+                v.sort_unstable();
+                let n = v.len();
+                Some((k, v[n / 2] * 2 + v[n - 2] + (6 - n) as u64 * 15000))
+            })
+            .min_by_key(|(_, score)| *score)
+            .map(|(kind, _)| kind)
     }
 }
 
@@ -73,6 +105,7 @@ struct Click {
 }
 
 pub(super) const CENTER: u16 = 32768;
+#[cfg(test)]
 pub(super) const AUTO: u8 = 16;
 pub(super) const STOP: u8 = 15;
 
@@ -94,17 +127,38 @@ impl HostProbe {
             .map_or(0, |p| p.1)
     }
     pub(super) fn choose(&self, kind: u32) -> Option<u32> {
-        if kind == 3 && self.capture_stalled(Instant::now()) {
-            return Some(0);
+        self.worker.get_or_init(std::thread::current);
+        let calibrating = {
+            let mut t = self.tuning.lock().unwrap();
+            if let Some(next) = t.next.take() {
+                return Some(next);
+            }
+            t.calibrating
+        };
+        if kind == 3 && self.stalled_for(Instant::now(), if calibrating { 700 } else { 90 }) {
+            Some(0)
+        } else {
+            None
         }
-        self.tuning
-            .lock()
-            .unwrap()
-            .next
-            .take()
-            .and_then(|(from, to)| (from == kind).then_some(to))
+    }
+    pub(super) fn point(&self, x: u16, y: u16) {
+        self.interaction.lock().unwrap().point = Some((x, y));
+    }
+    pub(super) fn pointer(&self) -> Option<(u16, u16)> {
+        let s = self.interaction.lock().unwrap();
+        s.point.filter(|_| {
+            s.held
+                || s.last
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180))
+        })
+    }
+    fn wake(&self) {
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
+        }
     }
     pub(super) fn clicked(&self, at: Instant) {
+        self.wake();
         let mut state = self.interaction.lock().unwrap();
         state.last = Some(at);
         if state.held {
@@ -112,6 +166,7 @@ impl HostProbe {
         }
     }
     pub(super) fn buttons(&self, held: bool, at: Instant) {
+        self.wake();
         let mut state = self.interaction.lock().unwrap();
         state.last = Some(at);
         state.held = held;
@@ -123,16 +178,17 @@ impl HostProbe {
     pub(super) fn reset_input(&self) {
         *self.interaction.lock().unwrap() = Interaction::default();
     }
+    #[cfg(test)]
     pub(super) fn capture_stalled(&self, at: Instant) -> bool {
-        const LIMIT: Duration = Duration::from_millis(90);
+        self.stalled_for(at, 90)
+    }
+    fn stalled_for(&self, at: Instant, ms: u64) -> bool {
+        let limit = Duration::from_millis(ms);
         let waiting = self.interaction.lock().unwrap().waiting;
-        waiting.is_some_and(|t| at.saturating_duration_since(t) >= LIMIT)
-            || self
-                .pending
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|p| at.saturating_duration_since(p.received) >= LIMIT)
+        waiting.is_some_and(|t| at.saturating_duration_since(t) >= limit)
+            || self.pending.lock().unwrap().as_ref().is_some_and(|p| {
+                at.saturating_duration_since(p.painted.unwrap_or(p.received)) >= limit
+            })
     }
     pub(super) fn frame_received(&self, at: Instant) {
         let mut state = self.interaction.lock().unwrap();
@@ -148,6 +204,7 @@ impl HostProbe {
             })
     }
     pub(super) fn automatic(&self, flag: u8, received: Instant) {
+        self.tuning.lock().unwrap().step(flag);
         *self.pending.lock().unwrap() = Some(Click {
             painted: None,
             id: auto_id(flag),
@@ -175,6 +232,7 @@ impl HostProbe {
     }
 
     pub(super) fn clear(&self) {
+        *self.tuning.lock().unwrap() = Tuning::default();
         self.pending.lock().unwrap().take();
     }
 
@@ -320,6 +378,9 @@ pub(super) fn painter(probe: Option<HostProbe>) -> std::sync::mpsc::SyncSender<u
             FillRect(dc, &rect, brush);
             GdiFlush();
             let painted = Instant::now();
+            if let Some(p) = &probe {
+                p.wake();
+            }
             if let Some(p) = &probe
                 && let Some(click) = p.pending.lock().unwrap().as_mut()
                 && click.expected == rgb
@@ -381,18 +442,29 @@ mod tests {
     #[test]
     fn calibration_ignores_spikes_and_selects_best_stable_backend() {
         let mut t = Tuning::default();
-        for ms in [8, 9, 10, 11, 12, 120] {
-            t.record(3, ms * 1000);
-        }
-        assert_eq!(t.next, None);
-        let mut t = Tuning::default();
-        for (kind, ms, next) in [(3, 45, 1), (1, 32, 2), (2, 48, 1)] {
-            for _ in 0..6 {
+        for i in 0..WARMUP {
+            t.step(START + i as u8);
+            if let Some(kind) = t.trial {
+                let ms = match kind {
+                    3 => {
+                        if i == 10 {
+                            130
+                        } else {
+                            16
+                        }
+                    }
+                    1 => 25,
+                    _ => 47,
+                };
                 t.record(kind, ms * 1000);
             }
-            assert_eq!(t.next.take(), Some((kind, next)));
         }
-        assert!(t.settled);
+        assert!(t.samples.iter().all(|v| v.len() == 6));
+        assert_eq!(t.next, Some(3));
+        t.samples[2].clear();
+        assert_eq!(t.best(), Some(1));
+        t.step(START);
+        assert_eq!(t.best(), None);
     }
 
     #[test]
@@ -506,6 +578,45 @@ mod tests {
                 timings.iter().sum::<u128>() / timings.len() as u128
             );
         }
+    }
+
+    #[test]
+    #[ignore = "local marker only; no image sent or saved"]
+    fn calibrates_live_session() {
+        use crate::capture::LatestCapture;
+        let host = HostProbe::default();
+        let signal = host.clone();
+        let cap = LatestCapture::start(move |_, kind| signal.choose(kind)).unwrap();
+        let paint = painter(Some(host.clone()));
+        let mut final_samples = Vec::new();
+        for i in 0..WARMUP + 60 {
+            let at = Instant::now();
+            let flag = START + i as u8;
+            host.automatic(flag, at);
+            paint.send(auto_color(flag)).unwrap();
+            loop {
+                assert!(at.elapsed() < Duration::from_secs(3), "marker {i}");
+                if let Some(f) = cap.next().unwrap()
+                    && let Some(probe) = host.captured(&f.frame, i as u32 + 1, f.backend, f.at)
+                {
+                    if i >= WARMUP {
+                        final_samples.push((probe.backend, probe.host_capture_us));
+                    }
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(160 + i as u64 * 19 % 60));
+        }
+        let t = host.tuning.lock().unwrap();
+        println!(
+            "DXGI/GDI/WGC {:?}, best {:?}, final {:?}, mean {} us",
+            t.samples,
+            t.best(),
+            final_samples[0].0,
+            final_samples.iter().map(|p| p.1).sum::<u32>() / 60
+        );
+        assert_eq!(final_samples.len(), 60);
+        assert!(t.best().is_some());
     }
 
     #[test]

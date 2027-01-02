@@ -7,17 +7,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use onedesk::internet::LatencyReading;
 use onedesk::protocol::ReceivedFrame;
 
-const WARMUP: usize = 3;
-const COUNT: usize = 30;
+use super::probe::{BLOCK, FIRST, PICK, START, WARMUP};
+const COUNT: usize = 60;
 
 #[derive(Default)]
 pub(super) struct Benchmark {
     completed: usize,
     failures: usize,
     values: Vec<u128>,
+    trials: [Vec<u32>; 3],
+    final_frames: Vec<(u32, u32, u32)>,
     last: Option<Instant>,
 }
 impl Benchmark {
+    pub(super) fn flag(&self) -> u8 {
+        START + self.completed as u8
+    }
     pub(super) fn done(&self) -> bool {
         self.completed >= WARMUP + COUNT || self.failures >= 3
     }
@@ -35,6 +40,18 @@ impl Benchmark {
         }
     }
     fn record(&mut self, s: &ControlSample) {
+        if let (Some((seq, _)), Some(backend @ 1..=3), Some(us), "visual") =
+            (s.visual, s.capture_backend, s.host_capture_us, s.result)
+        {
+            if s.kind == "auto" {
+                self.final_frames.push((seq, backend, us));
+            } else if (FIRST..PICK).contains(&self.completed) {
+                let i = self.completed - FIRST;
+                if i % BLOCK >= 2 && backend == super::probe::TRIALS[i / BLOCK] {
+                    self.trials[backend as usize - 1].push(us);
+                }
+            }
+        }
         self.completed += 1;
         self.last = Some(Instant::now());
         if let Some((_, us)) = s.visual
@@ -49,11 +66,86 @@ impl Benchmark {
         }
     }
     pub(super) fn progress(&self) -> String {
-        if self.completed < WARMUP {
-            format!("Aquecendo {}/{WARMUP}", self.completed)
+        if self.completed < FIRST {
+            format!("Aquecendo {}/{FIRST}", self.completed)
+        } else if self.completed < PICK {
+            let i = self.completed - FIRST;
+            format!(
+                "Calibrando {} {}/{BLOCK}",
+                ["WGC", "DXGI", "GDI"][i / BLOCK],
+                i % BLOCK
+            )
+        } else if self.completed < WARMUP {
+            format!("Calibrando captura {}/3", self.completed - PICK)
         } else {
             format!("Medindo {}/{COUNT}", self.completed - WARMUP)
         }
+    }
+    fn consolidated(
+        &self,
+        mut file: impl Write,
+        traces: &std::collections::HashMap<u32, onedesk::internet::FrameTrace>,
+    ) -> io::Result<()> {
+        writeln!(
+            file,
+            "OneDesk {} · diagnóstico de resposta visual",
+            env!("CARGO_PKG_VERSION")
+        )?;
+        writeln!(file, "{}", self.summary())?;
+        writeln!(
+            file,
+            "Tentativas finais concluídas · {}/{COUNT}",
+            self.completed.saturating_sub(WARMUP)
+        )?;
+        let average = |v: &[u32]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64 / 1000.;
+        for (i, name) in ["DXGI", "GDI", "WGC"].iter().enumerate() {
+            let v = &self.trials[i];
+            if v.is_empty() {
+                writeln!(file, "{name} · sem amostras de calibração confirmadas")?;
+            } else {
+                writeln!(
+                    file,
+                    "{name} · entrada até captura na calibração {:.2} ms ({} amostras)",
+                    average(v),
+                    v.len()
+                )?;
+            }
+            let finals = self
+                .final_frames
+                .iter()
+                .filter(|f| f.1 == i as u32 + 1)
+                .map(|f| f.2)
+                .collect::<Vec<_>>();
+            if !finals.is_empty() {
+                writeln!(
+                    file,
+                    "{name} · entrada até captura na fase final {:.2} ms ({} amostras)",
+                    average(&finals),
+                    finals.len()
+                )?;
+            }
+        }
+        let rows = self
+            .final_frames
+            .iter()
+            .filter_map(|f| traces.get(&f.0))
+            .collect::<Vec<_>>();
+        writeln!(file, "Quadros finais com telemetria · {}", rows.len())?;
+        if !rows.is_empty() {
+            for (i, name) in [
+                (3, "Fila de captura"),
+                (4, "Preparação"),
+                (5, "Escrita"),
+                (9, "RTT da rota"),
+            ] {
+                let v = rows.iter().map(|r| r[i] as u32).collect::<Vec<_>>();
+                writeln!(file, "{name} · média {:.2} ms", average(&v))?;
+            }
+        }
+        writeln!(
+            file,
+            "O tempo visual termina no envio à janela. A espera pelo monitor fica fora da medição."
+        )
     }
     pub(super) fn summary(&self) -> String {
         let mut values = self.values.clone();
@@ -79,6 +171,7 @@ pub(super) struct Report {
     control_path: Option<PathBuf>,
     control_log: Option<BufWriter<File>>,
     trace_log: Option<BufWriter<File>>,
+    traces: std::collections::HashMap<u32, onedesk::internet::FrameTrace>,
     started: Instant,
     last_flush: Instant,
     last_window: Option<u32>,
@@ -149,6 +242,7 @@ impl Report {
             control_path: None,
             control_log: None,
             trace_log: None,
+            traces: Default::default(),
             started,
             last_flush: started,
             last_window: None,
@@ -156,6 +250,9 @@ impl Report {
     }
 
     pub(super) fn trace(&mut self, row: onedesk::internet::FrameTrace) -> io::Result<()> {
+        if self.benchmark.is_some() && self.traces.len() < 12000 {
+            self.traces.insert(row[0] as u32, row);
+        }
         if self.trace_log.is_none() {
             let base = self
                 .control_path
@@ -177,7 +274,8 @@ impl Report {
         )
     }
     pub(super) fn expired(&self) -> bool {
-        self.started.elapsed() >= Duration::from_secs(60)
+        self.started.elapsed()
+            >= Duration::from_secs(if self.benchmark.is_some() { 150 } else { 60 })
     }
 
     pub(super) fn frame(
@@ -260,7 +358,13 @@ impl Report {
         if let Some(log) = &mut self.control_log {
             log.flush()?;
         }
-        self.destination.flush()
+        self.destination.flush()?;
+        if let (Some(test), Some(base)) = (&self.benchmark, &self.control_path) {
+            let path = base.with_extension("").with_extension("resumo.txt");
+            let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+            test.consolidated(file, &self.traces)?;
+        }
+        Ok(())
     }
 
     pub(super) fn control(&mut self, sample: ControlSample) -> io::Result<()> {
@@ -350,14 +454,14 @@ mod tests {
         s.result = "unconfirmed";
         b.record(&s);
         s.result = "visual";
-        for n in 1..30 {
+        for n in 1..60 {
             s.visual = Some((1, n * 1000));
             b.record(&s);
         }
         assert!(b.done());
         assert_eq!(
             b.summary(),
-            "Média 15.0 ms · p50 15.0 · p95 28.0 · 20/29 até 20 ms · 29/30 válidas"
+            "Média 30.0 ms · p50 30.0 · p95 57.0 · 20/59 até 20 ms · 59/60 válidas"
         );
         let mut b = Benchmark::default();
         s.result = "ack_timeout";

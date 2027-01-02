@@ -93,6 +93,9 @@ fn run(
                 && state.held.apply(event)
                 && !state.held.buttons.is_empty()
             {
+                if let Event::Point { x, y, .. } = event {
+                    signal.point(x, y);
+                }
                 signal.clicked(Instant::now());
             }
         }));
@@ -246,7 +249,14 @@ fn input_loop(
             state.motion.advance(event);
             let sent = state.held.apply(event);
             if sent && let Some(p) = probes {
+                if let Event::Point { x, y, .. } = event {
+                    p.point(x, y);
+                }
                 match event {
+                    Event::Key { down: true, .. }
+                    | Event::Text(_)
+                    | Event::Point { wheel: 1.., .. }
+                    | Event::Point { wheel: ..=-1, .. } => p.clicked(received),
                     Event::Point { button: 1..=3, .. } | Event::Release => {
                         p.buttons(!state.held.buttons.is_empty(), received)
                     }
