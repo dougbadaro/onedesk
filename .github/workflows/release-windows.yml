@@ -104,6 +104,13 @@ jobs:
           ./OneDesk.exe --help
           exit $LASTEXITCODE
 
+      - name: Diagnosticar importações se o executável falhar
+        if: failure()
+        run: |
+          if (Test-Path target/release/onedesk.exe) {
+            ./scripts/check-windows-imports.ps1 target/release/onedesk.exe
+          }
+
       - name: Empacotar atualização do Windows
         if: startsWith(github.ref, 'refs/tags/v')
         env:
